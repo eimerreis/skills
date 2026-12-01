@@ -4,3 +4,6 @@ node_modules/
 AGENTS.local.md
 skills.local.json
 docs/code/next+typescript.md
+
+# Licensed skills downloaded by bin/sync from "urls" in skills.json (never commit their content)
+skills/react-bits-pro/

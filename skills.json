@@ -101,5 +101,11 @@
     "jakubkrehel/make-interfaces-feel-better": [
       "make-interfaces-feel-better"
     ]
+  },
+  "urls": {
+    "react-bits-pro": {
+      "url": "https://pro.reactbits.dev/api/r/starter/skills",
+      "headers": { "Authorization": "Bearer ${REACTBITS_LICENSE_KEY}" }
+    }
   }
 }

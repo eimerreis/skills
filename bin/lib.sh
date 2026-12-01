@@ -47,10 +47,10 @@ local_installs() {
 own_skills() { sk ls-files -- skills | cut -d/ -f2 | sort -u; }
 # Declared skill names of a manifest JSON on stdin
 declared() { jq -r '.skills // {} | to_entries[] | .value[]' | sort -u; }
-# skills.json with the sources of skills.local.json added
+# skills.json with the sources (and URL skills) of skills.local.json added
 merged_manifest() {
   if [[ -f "$LOCAL_MANIFEST" ]]; then
-    jq -s '.[0] + {skills: ((.[0].skills // {}) + (.[1].skills // {}))}' "$MANIFEST" "$LOCAL_MANIFEST"
+    jq -s '.[0] + {skills: ((.[0].skills // {}) + (.[1].skills // {})), urls: ((.[0].urls // {}) + (.[1].urls // {}))}' "$MANIFEST" "$LOCAL_MANIFEST"
   else
     cat "$MANIFEST"
   fi

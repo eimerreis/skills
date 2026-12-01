@@ -5,6 +5,10 @@
 # - Third-party skills are declared in skills.json (hand-maintained):
 #     { "agents": [...], "skills": { "<npx skills source>": ["<skill>", ...] } }
 #   plus the optional, untracked skills.local.json for private sources (same "skills" shape).
+#   Skills served from a URL (licensed ones, e.g. React Bits Pro) go under "urls":
+#     { "urls": { "<skill>": { "url": "...", "headers": { "Authorization": "Bearer ${ENV_VAR}" } } } }
+#   They are downloaded to skills/<skill>/SKILL.md when missing (or with --update). Header values
+#   name environment variables, never secrets; without the variable the skill is skipped.
 #   Missing ones are installed with `npx skills add -g`; skills installed by npx (per the
 #   machine-local ~/.agents/.skill-lock.json) but not declared are removed, except those
 #   installed from a local path (work in progress).
@@ -53,7 +57,7 @@ manifest_json=$(merged_manifest | jq --arg ex "$excludes" '
   ($ex | split("\n") | map(select(length > 0))) as $pats
   | .skills |= with_entries(select(.key as $k | [$pats[] | select(. as $p | $k | contains($p))] | length == 0))')
 [[ -n "$excludes" ]] && say "excluding sources matching: $(tr '\n' ' ' <<<"$excludes")"
-wanted=$(jq -r '.skills | to_entries[] | .value[]' <<<"$manifest_json" | sort -u)
+wanted=$(jq -r '(.skills | to_entries[] | .value[]), (.urls // {} | keys[])' <<<"$manifest_json" | sort -u)
 read -ra agents <<<"$(jq -r '(.agents // []) | join(" ")' <<<"$manifest_json")"
 agent_args=()
 [[ ${#agents[@]} -gt 0 ]] && agent_args=(-a "${agents[@]}")
@@ -100,6 +104,45 @@ jq -r '.skills | to_entries[] | [.key, (.value | join(" "))] | @tsv' <<<"$manife
     npx_skills add "$src" -g -y -s "${missing[@]}" "${agent_args[@]}" ||
       say "install from $src failed (private sources need git access)" >&2
   done
+
+# 2b. Skills served from a URL: fetched when missing, or with --update. ${VAR} in a header value is
+#     filled from the environment (e.g. exported from a password manager for this one run); the
+#     filled headers go to curl on stdin, so secrets never show up in the process list.
+jq -r '.urls // {} | keys[]' <<<"$manifest_json" | while read -r n; do
+  dst="$AGENTS_DIR/skills/$n/SKILL.md"
+  if [[ -f "$dst" && $update == 0 ]]; then
+    say "$n (url) — installed"
+    continue
+  fi
+  spec=$(jq -c --arg n "$n" '.urls[$n]' <<<"$manifest_json")
+  url=$(jq -r '.url' <<<"$spec")
+  cfg="" unset_vars=""
+  while IFS=$'\t' read -r key val; do
+    [[ -n "$key" ]] || continue
+    for var in $(grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' <<<"$val" | tr -d '${}' | sort -u); do
+      if [[ -z "${!var:-}" ]]; then unset_vars="$unset_vars $var"; continue; fi
+      pat="\${$var}"
+      val=${val//"$pat"/${!var}}
+    done
+    val=${val//\\/\\\\}
+    val=${val//\"/\\\"}
+    cfg="${cfg}header = \"$key: $val\""$'\n'
+  done < <(jq -r '.headers // {} | to_entries[] | [.key, .value] | @tsv' <<<"$spec")
+  if [[ -n "$unset_vars" ]]; then
+    say "$n (url) — skipped: set$unset_vars (e.g. from your password manager) and run sync again" >&2
+    continue
+  fi
+  tmp=$(mktemp)
+  code=$(printf '%s' "$cfg" | curl -sS -K - -o "$tmp" -w '%{http_code}' "$url" 2>/dev/null) || code=000
+  if [[ "$code" == 200 && "$(head -n1 "$tmp")" == "---" ]]; then
+    mkdir -p "$(dirname "$dst")"
+    mv "$tmp" "$dst"
+    say "$n (url) — downloaded"
+  else
+    rm -f "$tmp"
+    say "$n (url) — download failed (HTTP $code)" >&2
+  fi
+done
 
 # 3. Optional update of everything npx installed
 if [[ $update == 1 ]]; then

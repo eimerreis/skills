@@ -53,6 +53,11 @@ skills config alias.usage '!exec "$HOME/.agents/bin/audit-skill-usage"'
   sources matching it (not installed, removed if present), e.g. a work org on a private
   Mac (`install-mac.sh --private` sets that). `--unset-all skills.excludeSource` undoes it.
 - The first sync on a machine never removes anything; it lists what the next run would remove.
+- **Licensed skills from a URL**: `"urls": { "<skill>": { "url": "...", "headers": { ... } } }` in
+  `skills.json` (e.g. React Bits Pro). Sync downloads `skills/<skill>/SKILL.md` when it is missing
+  (`--update` refreshes it). Header values only name environment variables (`${REACTBITS_LICENSE_KEY}`);
+  keep the secret in a password manager and export it for that run, e.g.
+  `REACTBITS_LICENSE_KEY=… skills sync`. Without it the skill is skipped; the content is never committed.
 - **Private sources**: `skills.local.json` (same `skills` shape, not tracked here) adds sources
   that must stay out of this public repo, e.g. work repos. `sync` installs and keeps them,
   `purge` keeps them, `install` never writes there.
