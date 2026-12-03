@@ -59,15 +59,9 @@ skills usage \
 skills usage --sources opencode --format json --evidence
 ```
 
-The `skills` shell alias delegates to Git. Setup and `bin/sync` register the
-repository-local `usage` Git alias, forwarding every argument to the audit script.
-For an existing installation, register it directly after pulling the command:
-
-```sh
-skills config alias.usage '!exec "$HOME/.agents/bin/audit-skill-usage"'
-```
-
-The script also remains callable directly as `~/.agents/bin/audit-skill-usage`.
+`skills usage` (`bin/skills`, on PATH via `~/.agents/shims`) forwards every argument to
+the audit script, which also remains callable directly as
+`~/.agents/bin/audit-skill-usage`.
 
 Reports contain no wall-clock generation timestamp. The same unchanged input
 histories, installed inventory, and arguments produce identical bytes. Skills

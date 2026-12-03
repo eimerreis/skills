@@ -15,7 +15,7 @@ set -eo pipefail
 need_tools
 
 states=$(skill_states)
-{ printf 'SKILL\tSTATE\tSOURCE\n'; printf '%s\n' "$states"; } | column -t -s $'\t'
+print_states "$states"
 
 names_in() { awk -F'\t' -v s="$1" '$2 ~ "^(" s ")$" { print $1 }' <<<"$states" | paste -sd, -; }
 count() { [[ -n "$1" ]] && tr , '\n' <<<"$1" | wc -l | tr -d ' ' || echo 0; }

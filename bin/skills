@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# skills: command-line entry point of this repo (eimerreis/skills, work tree ~/.agents).
+#
+#   skills <command> [args]   a command of this repo (skills help lists them)
+#   skills git <args>         git on the skills repo, e.g. skills git status
+#   skills <git command>      anything else goes to git too, e.g. skills pull, skills log
+#
+# On PATH through ~/.agents/shims, which holds only this command (shell config):
+#   export PATH="$HOME/.agents/shims:$PATH"
+# Bash 3.2 compatible (macOS).
+set -eo pipefail
+
+AGENTS_DIR="$HOME/.agents"
+BIN="$AGENTS_DIR/bin"
+
+help() {
+  cat <<'HELP'
+usage: skills <command> [args]
+
+  status     table of all skills, local-only ones, repo git status
+  list       skills with state and source; filters, --long, --names
+  sync       install declared skills, remove undeclared ones (--interactive to pick)
+  install    try out a third-party skill (declared in skills.json, not committed)
+  remove     remove tracked skills (own or declared)
+  cleanup    delete local-only skills (names or stdin)
+  purge      remove every skill the committed skills.json does not declare
+  usage      skill usage across agent histories
+  setup      configure this repo on a machine, then sync
+  git        run git on the skills repo; unknown commands go to git as well
+
+Details: skills <command> --help
+HELP
+}
+
+# Bare repo: env override, else the known layouts (~/GitHub/eimerreis/<repo>, ~/GitHub/<repo>)
+repo() {
+  local d
+  if [[ -n "${SKILLS_GIT_DIR:-}" ]]; then echo "$SKILLS_GIT_DIR"; return; fi
+  for d in "$HOME/GitHub/eimerreis/skills" "$HOME/GitHub/skills"; do
+    [[ -f "$d/HEAD" ]] && { echo "$d"; return; }
+  done
+  echo "skills: repo not found (set SKILLS_GIT_DIR)" >&2
+  return 1
+}
+git_skills() {
+  local dir
+  dir=$(repo) || exit 1
+  exec git --git-dir="$dir" --work-tree="$AGENTS_DIR" "$@"
+}
+
+case "${1:-}" in
+  "" | -h | --help | help) help ;;
+  status | list | sync | install | remove | cleanup | purge | setup)
+    c=$1; shift; exec "$BIN/$c" "$@" ;;
+  usage) shift; exec "$BIN/audit-skill-usage" "$@" ;;
+  git) shift; git_skills "$@" ;;
+  *) git_skills "$@" ;;
+esac

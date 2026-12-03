@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Set up this repo on a machine (idempotent), then sync.
+#
+#   skills setup
+#
+# - bare repo config: hooks from ~/.agents/.githooks (post-merge runs sync), untracked files
+#   hidden from status, autostash so pulls work with an edited skills.json
+# - drops the retired `usage` git alias (bin/skills runs `skills usage` now)
+# - `skills` on PATH needs this line in the shell config once:
+#     export PATH="$HOME/.agents/shims:$PATH"
+# Machine profiles stay in git config, e.g. skills config --add skills.excludeSource <substring>.
+# Bash 3.2 compatible (macOS).
+set -eo pipefail
+
+. "$(dirname "$0")/lib.sh"
+
+case "${1:-}" in
+  -h | --help) script_help; exit 0 ;;
+  "") ;;
+  *) echo "usage: skills setup" >&2; exit 2 ;;
+esac
+
+sk config core.hooksPath '~/.agents/.githooks'
+sk config status.showUntrackedFiles no
+sk config merge.autostash true
+sk config --unset alias.usage 2>/dev/null || true
+say "repo configured ($SKILLS_GIT_DIR)"
+case ":$PATH:" in
+  *":$AGENTS_DIR/shims:"*) ;;
+  *) say "add to your shell config: export PATH=\"\$HOME/.agents/shims:\$PATH\"" ;;
+esac
+exec "$(dirname "$0")/sync"

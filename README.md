@@ -17,13 +17,21 @@ Shared agent instructions (`AGENTS.md`), docs, and personal skills, managed as a
 
 ```zsh
 git clone --bare git@github.com:eimerreis/skills.git "$HOME/GitHub/eimerreis/skills"
-alias skills='git --git-dir=$HOME/GitHub/eimerreis/skills --work-tree=$HOME/.agents'
-skills checkout
-skills config status.showUntrackedFiles no
-skills config core.hooksPath '~/.agents/.githooks'
-skills config alias.usage '!exec "$HOME/.agents/bin/audit-skill-usage"'
-~/.agents/bin/sync
+git --git-dir="$HOME/GitHub/eimerreis/skills" --work-tree="$HOME/.agents" checkout
+~/.agents/bin/setup   # repo config (hooks, autostash, untracked files hidden), then sync
 ```
+
+Put `skills` on PATH once in the shell config:
+
+```zsh
+export PATH="$HOME/.agents/shims:$PATH"
+```
+
+`~/.agents/shims` holds only the `skills` command (`bin/skills`), so the other scripts in
+`bin/` (e.g. `install`) never shadow system commands. It runs this repo's commands
+(`skills help`) and passes everything else to Git on this repo (`skills pull`,
+`skills git status`). It also works in scripts and for agents, not just interactive shells.
+New commands need no change outside this repo.
 
 ## Skills
 
@@ -44,6 +52,9 @@ skills config alias.usage '!exec "$HOME/.agents/bin/audit-skill-usage"'
   (`own`, `declared`, `private`, `trial`, `kept`, `local-path`, `npx`, `unmanaged`, `not-a-skill`,
   `missing`) and source, lists the local-only ones (not in this repo or a manifest), then the
   repo's `git status -sb`. Plain git status: `skills git status`.
+- **List**: `skills list [--long] [--names] [<state>|repo|local|all]` lists installed skills
+  with state and source plus a count per state; `--long` adds descriptions, `--names` prints
+  bare names for pipes (`skills list npx --names | skills cleanup`).
 - **Cleanup**: `skills cleanup [--dry-run] a,b,c` removes local-only skills from disk via
   `npx skills remove -g`. Refuses own and declared skills; nothing happens unless every name
   qualifies. Also reads names from stdin, skips tracked ones and lets you pick in a terminal
@@ -97,7 +108,7 @@ skill loads across local Codex, Claude, OpenCode, and T3 histories. Results are 
 `~/.cache/skill-usage`, so repeat runs only read new history (`--refresh` rebuilds,
 `--no-cache` bypasses). TypeScript on
 Bun 1.3+; no runtime dependencies or AI calls. Supports date filters, wrapper groups, and JSON
-snapshots. Setup and sync register the Git alias, which forwards all audit flags.
+snapshots; `skills usage` forwards all audit flags.
 Only installed skills are listed by default, including those with zero recorded
 usage. Use `skills usage --top 10` for the most used, `--last 10` for the least
 used, `--include-uninstalled` to include removed skills, or `--list-unused` for

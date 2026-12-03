@@ -23,8 +23,6 @@ LOCK="$AGENTS_DIR/.skill-lock.json"
 cd "$AGENTS_DIR"
 sk() { git --git-dir="$SKILLS_GIT_DIR" --work-tree="$AGENTS_DIR" "$@"; }
 say() { echo "skills: $*"; }
-# Git shell aliases forward the caller's arguments to the audit command.
-sk config alias.usage '!exec "$HOME/.agents/bin/audit-skill-usage"'
 # Uncommitted skills.json edits (tried-out skills) must not block `skills pull`
 [[ "$(sk config --get merge.autostash 2>/dev/null)" == true ]] || sk config merge.autostash true
 
@@ -223,4 +221,37 @@ dotfiles_git_dir() {
   for d in "$HOME/GitHub/eimerreis/dotfiles" "$HOME/GitHub/dotfiles"; do
     [[ -f "$d/HEAD" ]] && { echo "$d"; return; }
   done
+}
+
+# States per filter word of `skills list`: a state, or a group
+LOCAL_STATES="local-path npx unmanaged not-a-skill"
+REPO_STATES="own declared private trial kept"
+INSTALLED_STATES="$REPO_STATES $LOCAL_STATES"
+
+# Print skill_states output as a table; with $2 = 1 add a description column (cut to the
+# terminal width on a terminal)
+print_states() {
+  local states=$1 long=${2:-0} width=5 srcw=6 cols n state src shown line
+  [[ -n "$states" ]] || return 0
+  while IFS=$'\t' read -r n _ src; do
+    ((${#n} > width)) && width=${#n}
+    ((${#src} > srcw)) && srcw=${#src}
+  done <<<"$states"
+  ((srcw > 36)) && srcw=36
+  # Cut to the terminal width only when printing to one
+  cols=0
+  [[ -t 1 ]] && cols=$({ stty size </dev/tty; } 2>/dev/null | cut -d' ' -f2)
+  printf '%-*s  %-11s %s\n' "$width" SKILL STATE SOURCE | sed 's/ *$//'
+  while IFS=$'\t' read -r n state src; do
+    shown=$src
+    [[ ${#shown} -gt $srcw ]] && shown="..${shown: -$((srcw - 2))}"
+    if [[ $long == 1 ]]; then
+      line=$(printf '%-*s  %-11s %-*s  %s' "$width" "$n" "$state" "$srcw" "$shown" \
+        "$(skill_description "$AGENTS_DIR/skills/$n")")
+      ((${cols:-0} > 0)) && line=${line:0:cols}
+      printf '%s\n' "$line"
+    else
+      printf '%-*s  %-11s %s\n' "$width" "$n" "$state" "$shown"
+    fi
+  done <<<"$states"
 }

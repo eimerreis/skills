@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# List skills with their state and source (states: see skill_states in lib.sh).
+#
+#   skills list [--long] [--names] [<filter> ...]
+#
+# Filters: a state (own, declared, private, trial, kept, local-path, npx, unmanaged,
+# not-a-skill, missing), `repo` (own declared private trial kept), `local` (local-path npx
+# unmanaged not-a-skill) or `all`. Default: everything installed, i.e. all but missing.
+#   --long, -l    add each skill's description
+#   --names, -n   only names, one per line, e.g. skills list npx --names | skills cleanup
+#
+# Bash 3.2 compatible (macOS).
+set -eo pipefail
+
+. "$(dirname "$0")/lib.sh"
+
+long=0 names=0 wanted=""
+for arg in "$@"; do
+  case "$arg" in
+    -h | --help) script_help; exit 0 ;;
+    -l | --long) long=1 ;;
+    -n | --names) names=1 ;;
+    repo) wanted="$wanted $REPO_STATES" ;;
+    local) wanted="$wanted $LOCAL_STATES" ;;
+    all) wanted="$wanted $INSTALLED_STATES missing" ;;
+    own | declared | private | trial | kept | local-path | npx | unmanaged | not-a-skill | missing)
+      wanted="$wanted $arg" ;;
+    *) echo "usage: skills list [--long] [--names] [<state>|repo|local|all ...]" >&2; exit 2 ;;
+  esac
+done
+[[ -n "$wanted" ]] || wanted=$INSTALLED_STATES
+need_tools
+
+states=$(skill_states | awk -F'\t' -v w=" $wanted " 'index(w, " " $2 " ")')
+if [[ $names == 1 ]]; then
+  [[ -z "$states" ]] || cut -f1 <<<"$states"
+  exit 0
+fi
+[[ -n "$states" ]] || { say "no skills match"; exit 0; }
+print_states "$states" "$long"
+echo
+cut -f2 <<<"$states" | uniq -c | awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 } END { print "" }' |
+  sed "s/^/$(wc -l <<<"$states" | tr -d ' ') skill(s): /"

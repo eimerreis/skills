@@ -517,14 +517,12 @@ test("invalid dates and malformed groups fail as argument errors", () => {
     expect(run(...args).status).toBe(2);
 });
 
-test("the Git usage alias forwards audit flags", () => {
+test("the skills command forwards usage flags", () => {
   const db = opencode();
   tool(db, "one", "a", "skill", { name: "lean-grill" });
   const result = spawnSync(
-    "git",
+    resolve(import.meta.dir, "../shims/skills"),
     [
-      "-c",
-      `alias.usage=!exec "${COMMAND}"`,
       "usage",
       "--home",
       home,
