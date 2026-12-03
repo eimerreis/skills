@@ -22,7 +22,8 @@
 
 - Applies to GitHub repos only; Azure DevOps follows `AGENTS.local.md`.
 - My issues are goals; file your own issues as sub-issues of the goal they serve (`gh issue create --parent <goal>`).
-- Before starting work, find its issue; name it in the PR with a closing keyword (`Closes #n`).
+- Before starting work, find its issue and tell me which one you are working under; when unsure which issue fits, ask me.
+- Name the issue in the PR with a closing keyword (`Closes #n`).
 - When a work block ends, comment on its issue what landed and what remains.
 
 ## Pull requests
