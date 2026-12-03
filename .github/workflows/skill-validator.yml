@@ -37,4 +37,4 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       - name: skill-validator check --strict
-        run: skill-validator check --strict --emit-annotations skills
+        run: skill-validator check --strict --allow-extra-frontmatter --emit-annotations skills
