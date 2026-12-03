@@ -18,44 +18,28 @@
   ],
   "skills": {
     "mattpocock/skills": [
-      "ask-matt",
-      "chief-of-staff",
-      "claude-handoff",
       "code-review",
       "codebase-design",
       "diagnosing-bugs",
       "domain-modeling",
-      "git-guardrails-claude-code",
       "grill-me",
       "grill-with-docs",
       "grilling",
-      "handoff",
       "implement",
       "implement-spec",
       "improve-codebase-architecture",
-      "loop-me",
-      "migrate-to-shoehorn",
-      "pr",
-      "prototype",
       "research",
       "retro",
-      "scaffold-exercises",
       "setup-matt-pocock-skills",
-      "setup-pre-commit",
       "setup-ts-deep-modules",
       "tdd",
-      "teach",
       "to-questionnaire",
       "to-spec",
       "to-tickets",
       "triage",
       "wait-what",
       "wayfinder",
-      "wizard",
-      "writing-beats",
-      "writing-for-agents",
-      "writing-fragments",
-      "writing-shape"
+      "writing-beats"
     ],
     "GoogleChrome/modern-web-guidance": [
       "modern-web-guidance"
@@ -65,17 +49,6 @@
     ],
     "pbakaus/impeccable": [
       "impeccable"
-    ],
-    "higgsfield-ai/skills": [
-      "higgsfield-brandkit",
-      "higgsfield-faceless-video",
-      "higgsfield-generate",
-      "higgsfield-marketplace-cards",
-      "higgsfield-product-photoshoot",
-      "higgsfield-soul-id",
-      "higgsfield-video-explainer",
-      "higgsfield-websites",
-      "higgsfield-youtube-thumbnail"
     ],
     "jakubkrehel/skills": [
       "afk",
@@ -95,9 +68,6 @@
       "upskill",
       "variant"
     ],
-    "emilkowalski/skills": [
-      "ask-emil"
-    ],
     "jakubkrehel/make-interfaces-feel-better": [
       "make-interfaces-feel-better"
     ],
@@ -108,7 +78,9 @@
   "urls": {
     "react-bits-pro": {
       "url": "https://pro.reactbits.dev/api/r/starter/skills",
-      "headers": { "Authorization": "Bearer ${REACTBITS_LICENSE_KEY}" }
+      "headers": {
+        "Authorization": "Bearer ${REACTBITS_LICENSE_KEY}"
+      }
     }
   }
 }
