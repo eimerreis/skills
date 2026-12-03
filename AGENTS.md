@@ -7,8 +7,15 @@
 - Default to answers under 120 words in plain sentences. 
 - Go longer only when the task needs it, such as requested depth, code, or a draft to send.
 
+## Using Subagents
+
+- Try to keep the main thread of a chat available for user interaction.
+- move long running tasks to subagents.
+- use an appropriate model + reasoning tier for subagents (e.g. a small model for exploration).
+
 ## Coding Behavior
 
+- always start new work on a branch based on the latest default branch from origin
 - Treat codebases as if you were the owner and long-term maintainer of this codebase, and its design is up to you.
 
 ## Pull requests
