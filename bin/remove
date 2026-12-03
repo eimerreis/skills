@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Remove skills that the repo tracks: own skills (skills/<name>, deletion staged in git) and
-# third-party skills declared in skills.json or skills.local.json (entry dropped, skill
-# uninstalled). Nothing is committed. Local-only skills are refused (use `skills cleanup`).
+# third-party skills declared in skills.json or skills.local.json, including URL skills
+# (entry dropped, skill uninstalled). Nothing is committed. Local-only skills are refused (use `skills cleanup`).
 # Nothing is removed unless every name qualifies.
 #
 #   skills remove [--dry-run] <skill>[,<skill>...]
@@ -27,7 +27,11 @@ need_tools
 ls_json=$(installed_json)
 states=$(skill_states "$ls_json")
 own=$(own_skills)
-in_manifest() { [[ -f "$1" ]] && declared <"$1" | grep -qxF "$2"; }
+# Declared under "skills" or as a URL skill under "urls"
+in_manifest() {
+  [[ -f "$1" ]] || return 1
+  declared <"$1" | grep -qxF "$2" || jq -e --arg n "$2" '.urls // {} | has($n)' "$1" >/dev/null
+}
 names=() bad=0
 for n in $(split_names "${args[@]}"); do
   if grep -qxF "$n" <<<"$own" || in_manifest "$MANIFEST" "$n" || in_manifest "$LOCAL_MANIFEST" "$n"; then
@@ -64,7 +68,8 @@ drop() {
   local tmp
   tmp=$(mktemp "$1.XXXXXX")
   jq --argjson drop "$(printf '%s\n' "${names[@]}" | jq -R . | jq -s .)" '
-    .skills |= (map_values(map(select(. as $n | $drop | index($n) | not))) | with_entries(select(.value | length > 0)))' \
+    .skills |= (map_values(map(select(. as $n | $drop | index($n) | not))) | with_entries(select(.value | length > 0)))
+    | if .urls then .urls |= with_entries(select(.key as $n | $drop | index($n) | not)) else . end' \
     "$1" >"$tmp"
   if cmp -s "$tmp" "$1"; then rm -f "$tmp"; return 1; fi
   mv "$tmp" "$1"

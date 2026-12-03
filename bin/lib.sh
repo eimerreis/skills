@@ -100,7 +100,8 @@ skill_states() {
     --arg entries "$entries" \
     --arg excludes "$(sk config --get-all skills.excludeSource 2>/dev/null || true)" '
     def lines: split("\n") | map(select(length > 0));
-    def sources(m): [m.skills // {} | to_entries[] | .key as $k | .value[] | {key: ., value: $k}] | from_entries;
+    def sources(m): [(m.skills // {} | to_entries[] | .key as $k | .value[] | {key: ., value: $k}),
+      (m.urls // {} | to_entries[] | {key: .key, value: (.value.url // "url")})] | from_entries;
     def excluded($src): [$excludes | lines[] | select(. as $p | $src | contains($p))] | length > 0;
     ["own","declared","private","trial","kept","local-path","npx","unmanaged","not-a-skill","missing"] as $order
     | sources($committed) as $c | sources($private) as $p | sources($working) as $w
