@@ -18,6 +18,14 @@
 - always start new work on a branch based on the latest default branch from origin
 - Treat codebases as if you were the owner and long-term maintainer of this codebase, and its design is up to you.
 
+## GitHub issues
+
+- Applies to GitHub repos only; Azure DevOps follows `AGENTS.local.md`.
+- My issues are goals; file your own issues as sub-issues of the goal they serve (`gh issue create --parent <goal>`).
+- Before starting work, find its issue and tell me which one you are working under; when unsure which issue fits, ask me.
+- Name the issue in the PR with a closing keyword (`Closes #n`).
+- When a work block ends, comment on its issue what landed and what remains.
+
 ## Pull requests
 
 - Asked to merge once checks are green: run `gh pr merge --auto --squash <pr>` right after opening the PR, and GitHub merges when the required checks pass. Fall back to watching checks only where auto-merge is disabled.
