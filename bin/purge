@@ -20,7 +20,7 @@ done
 need_tools
 
 committed=$(sk show HEAD:skills.json 2>/dev/null || echo '{}')
-keep=$({ declared <<<"$committed"; local_declared; } | sort -u)
+keep=$({ declared <<<"$committed"; local_declared; kept_skills; } | sort -u)
 own=$(own_skills)
 local_ones=$(local_installs)
 purge=()

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Remove local-only skills from disk: anything `skills status` lists as local-path, npx,
+# unmanaged, not-a-skill or kept (also dropped from the keep list). Skills tracked in this repo or declared in skills.json /
+# skills.local.json are refused (use `skills remove`). Nothing is removed unless every
+# name qualifies.
+#
+#   skills cleanup [--dry-run] <skill>[,<skill>...]
+#   skills usage --list-unused | skills cleanup [--dry-run] [--yes]
+#
+# Names from stdin (no arguments, stdin not a terminal) are a candidate list: tracked and
+# unknown names are skipped instead of aborting, and the rest is offered in a picker on the
+# terminal (↑/↓ move, space toggles, a all/none, enter removes the selection, q cancels);
+# --yes removes all of them without asking.
+#
+# Skills go through `npx skills remove -g` (also unlinks them from all agents); entries
+# without SKILL.md are deleted directly.
+# Bash 3.2 compatible (macOS).
+set -eo pipefail
+
+. "$(dirname "$0")/lib.sh"
+
+usage() {
+  echo "usage: skills cleanup [--dry-run] <skill>[,<skill>...]" >&2
+  echo "       <names on stdin> | skills cleanup [--dry-run] [--yes]" >&2
+  exit 2
+}
+dry=0 yes=0 args=()
+for arg in "$@"; do
+  case "$arg" in
+    -h | --help) script_help; exit 0 ;;
+    -n | --dry-run) dry=1 ;;
+    -y | --yes) yes=1 ;;
+    -*) usage ;;
+    *) args+=("$arg") ;;
+  esac
+done
+piped=0
+if [[ ${#args[@]} -eq 0 ]]; then
+  [[ -t 0 ]] && usage
+  piped=1
+  while IFS= read -r line || [[ -n "$line" ]]; do args+=("$line"); done
+  [[ ${#args[@]} -gt 0 ]] || { say "no skill names on stdin — nothing to do"; exit 0; }
+fi
+need_tools
+
+states=$(skill_states)
+skills=() junk=() bad=0 tracked=() unknown=()
+for n in $(split_names "${args[@]}"); do
+  state=$(awk -F'\t' -v n="$n" '$1 == n { print $2 }' <<<"$states")
+  case "$state" in
+    local-path | npx | unmanaged | kept) skills+=("$n") ;;
+    not-a-skill) junk+=("$n") ;;
+    own | declared | private | trial)
+      tracked+=("$n")
+      [[ $piped == 1 ]] || { say "$n is $state — not local only; use: skills remove $n" >&2; bad=1; } ;;
+    *)
+      unknown+=("$n")
+      [[ $piped == 1 ]] || { say "$n is not installed" >&2; bad=1; } ;;
+  esac
+done
+[[ $bad == 0 ]] || { say "nothing removed"; exit 1; }
+if [[ $piped == 1 ]]; then
+  [[ ${#tracked[@]} -eq 0 ]] || say "skipping ${#tracked[@]} tracked (skills remove): ${tracked[*]}" >&2
+  [[ ${#unknown[@]} -eq 0 ]] || say "skipping ${#unknown[@]} not in ~/.agents/skills: ${unknown[*]}" >&2
+fi
+
+all=("${skills[@]}" "${junk[@]}")
+if [[ ${#all[@]} -eq 0 ]]; then
+  say "no local-only skills to remove"
+  exit 0
+fi
+if [[ $dry == 1 ]]; then
+  say "would remove ${#all[@]}: ${all[*]}"
+  exit 0
+fi
+if [[ $piped == 1 && $yes == 0 ]]; then
+  { : </dev/tty; } 2>/dev/null || { say "no terminal to confirm — rerun with --yes" >&2; exit 1; }
+  width=0
+  for n in "${all[@]}"; do ((${#n} > width)) && width=${#n}; done
+  labels=()
+  for n in "${all[@]}"; do
+    labels+=("$(awk -F'\t' -v n="$n" -v w="$width" '$1 == n { printf "%-*s  %-11s %s", w, $1, $2, $3 }' <<<"$states")")
+  done
+  pick_many "Remove local-only skills" "${labels[@]}" || { say "cancelled — nothing removed"; exit 1; }
+  chosen_skills=() chosen_junk=()
+  for i in "${PICKED[@]}"; do
+    if ((i < ${#skills[@]})); then chosen_skills+=("${all[i]}"); else chosen_junk+=("${all[i]}"); fi
+  done
+  skills=("${chosen_skills[@]}") junk=("${chosen_junk[@]}")
+  all=("${skills[@]}" "${junk[@]}")
+  [[ ${#all[@]} -gt 0 ]] || { say "nothing selected — nothing removed"; exit 0; }
+fi
+if [[ ${#skills[@]} -gt 0 ]]; then
+  npx -y skills remove "${skills[@]}" -g -y </dev/null >/dev/null 2>&1 || { say "npx skills remove failed" >&2; exit 1; }
+fi
+for n in "${junk[@]}"; do rm -rf "${AGENTS_DIR:?}/skills/$n"; done
+# Removed skills leave the keep list of skills.local.json
+if [[ -f "$LOCAL_MANIFEST" ]] && jq -e '.keep' "$LOCAL_MANIFEST" >/dev/null; then
+  tmp=$(mktemp "$LOCAL_MANIFEST.XXXXXX")
+  jq --argjson drop "$(printf '%s\n' "${all[@]}" | jq -R . | jq -s .)" \
+    '.keep |= map(select(. as $n | $drop | index($n) | not))' "$LOCAL_MANIFEST" >"$tmp"
+  if cmp -s "$tmp" "$LOCAL_MANIFEST"; then rm -f "$tmp"; else mv "$tmp" "$LOCAL_MANIFEST"; fi
+fi
+say "removed: ${all[*]}"

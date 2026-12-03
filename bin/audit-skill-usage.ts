@@ -5,9 +5,11 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -42,7 +44,7 @@ type Options = {
   until: string | null;
   excludeCwds: string[];
   groups: Map<string, Set<string>>;
-  format: "table" | "json";
+  format: "table" | "json" | "names";
   evidence: boolean;
   output?: string;
   verbose: boolean;
@@ -50,6 +52,8 @@ type Options = {
   skillsDirs: string[];
   top: number | null;
   last: number | null;
+  unused: boolean;
+  cache: "use" | "refresh" | "off";
 };
 function isRecord(value: unknown): value is RecordValue {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -290,6 +294,7 @@ type Report = {
     include_uninstalled: boolean;
     top: number | null;
     last: number | null;
+    unused: boolean;
   };
   installed_skills: string[];
   matching_skills: number;
@@ -303,21 +308,243 @@ type Report = {
   errors: string[];
   evidence?: Observation[];
 };
+// Cache of scan results, one unit per history input (a JSONL file or a database), stored under
+// <home>/.cache/skill-usage. Units hold raw, filter-independent evidence; --since, --until and
+// --exclude-cwd apply when reporting. A JSONL file or the Codex database is reused while its
+// size and mtime are unchanged. OpenCode and T3 databases are read incrementally: by rowid plus
+// rows that were still running (OpenCode's small session_message table by time_updated).
+// Deleted database rows keep their evidence until --refresh.
+const CACHE_VERSION = 1;
+// Rows updated shortly before the newest one seen are read again: writers may commit late
+const OPENCODE_OVERLAP_MS = 60_000;
+const T3_FINAL = new Set(["completed", "failed", "interrupted", "cancelled"]);
+type Unit = {
+  fingerprint: string; // "" = not cacheable (failed scan)
+  marks: Record<string, string | number>;
+  sessions: Map<string, Set<string>>; // session key -> cwds seen
+  observations: Map<string, Observation>;
+  tools: Map<string, Set<string>>; // key(provider, event) -> session ids
+  records: number;
+  rowKeys: Set<string>; // incremental sources count distinct rows, not reads
+  errors: Set<string>;
+  partial: boolean;
+};
+type StoredUnit = {
+  fingerprint: string;
+  marks: Record<string, string | number>;
+  sessions: [string, string[]][];
+  observations: Observation[];
+  tools: [string, string[]][];
+  records: number;
+  rowKeys: string[];
+  errors: string[];
+  partial: boolean;
+};
+function newUnit(fingerprint = ""): Unit {
+  return {
+    fingerprint,
+    marks: {},
+    sessions: new Map(),
+    observations: new Map(),
+    tools: new Map(),
+    records: 0,
+    rowKeys: new Set(),
+    errors: new Set(),
+    partial: false,
+  };
+}
+function storeUnit(unit: Unit): StoredUnit {
+  return {
+    fingerprint: unit.fingerprint,
+    marks: unit.marks,
+    sessions: [...unit.sessions].map(([k, v]) => [k, [...v]]),
+    observations: [...unit.observations.values()],
+    tools: [...unit.tools].map(([k, v]) => [k, [...v]]),
+    records: unit.records,
+    rowKeys: [...unit.rowKeys],
+    errors: [...unit.errors],
+    partial: unit.partial,
+  };
+}
+function loadUnit(stored: StoredUnit): Unit {
+  return {
+    fingerprint: stored.fingerprint,
+    marks: stored.marks,
+    sessions: new Map(stored.sessions.map(([k, v]) => [k, new Set(v)])),
+    observations: new Map(
+      stored.observations.map((o) => [observationKey(o), o]),
+    ),
+    tools: new Map(stored.tools.map(([k, v]) => [k, new Set(v)])),
+    records: stored.records,
+    rowKeys: new Set(stored.rowKeys),
+    errors: new Set(stored.errors),
+    partial: stored.partial,
+  };
+}
+const OBSERVATION_FIELDS: (keyof Observation)[] = [
+  "provider",
+  "session",
+  "skill",
+  "time",
+  "kind",
+  "source",
+  "event",
+];
+function observationKey(o: Observation): string {
+  return key(...OBSERVATION_FIELDS.map((field) => o[field]));
+}
+// Content version of a file: changes when it is rewritten or appended to
+function fileStamp(path: string): string {
+  try {
+    const s = statSync(path);
+    return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}`;
+  } catch {
+    return "-";
+  }
+}
+// Identity of a database file: stable while it is modified in place
+function fileIdentity(path: string): string {
+  try {
+    const s = statSync(path);
+    return `${s.dev}:${s.ino}:${s.birthtimeMs}`;
+  } catch {
+    return "-";
+  }
+}
+function unitSource(id: string): string {
+  return id.split("\0", 1)[0];
+}
+function columns(db: Database, table: string): Set<string> {
+  return new Set(
+    [...rows(db, `PRAGMA table_info(${table})`)].map((row) => text(row.name)),
+  );
+}
+
+// Incremental reads of a table by rowid: rows added since the last run plus rows that were
+// still in progress then. Starts over (resume = false) when the row at the stored high-water
+// mark changed, e.g. after a rebuild or VACUUM. Marks are stored under `prefix`.
+function rowWindow(
+  db: Database,
+  table: string,
+  keyColumn: string,
+  marks: Record<string, string | number>,
+  prefix: string,
+) {
+  const keyAt = (rowid: number) =>
+      text(
+        db
+          .query<RecordValue, [number]>(
+            `SELECT ${keyColumn} AS id FROM ${table} WHERE rowid=?`,
+          )
+          .get(rowid)?.id,
+      ),
+    last = Number(marks[`${prefix}rowid`] ?? 0),
+    top = Number(
+      db.query<RecordValue, []>(`SELECT max(rowid) AS top FROM ${table}`).get()
+        ?.top ?? 0,
+    ),
+    resume =
+      last > 0 && last <= top && keyAt(last) === marks[`${prefix}rowidKey`],
+    pending: string[] = resume
+      ? JSON.parse(text(marks[`${prefix}pending`], "[]"))
+      : [];
+  return {
+    resume,
+    // [WHERE clause, parameters] per query
+    batches: (resume
+      ? [
+          ["rowid > ? AND rowid <= ?", [last, top]],
+          [
+            `${keyColumn} IN (SELECT value FROM json_each(?))`,
+            [JSON.stringify(pending)],
+          ],
+        ]
+      : [["rowid <= ?", [top]]]) as [string, (string | number)[]][],
+    commit(unfinished: string[]) {
+      marks[`${prefix}rowid`] = top;
+      marks[`${prefix}rowidKey`] = top ? keyAt(top) : "";
+      marks[`${prefix}pending`] = JSON.stringify([...new Set(unfinished)]);
+    },
+  };
+}
+
 class Audit {
-  private sessions = new Set<string>();
-  private excluded = new Set<string>();
-  private observations = new Map<string, Observation>();
-  private toolSessions = new Map<string, Set<string>>();
-  private sources: Record<string, Source> = {};
+  private present: Record<string, boolean> = {};
+  private units = new Map<string, Unit>();
+  private previous = new Map<string, Unit>();
+  private unit: Unit = newUnit();
   private errors = new Set<string>();
   private excludeCwds: Set<string>;
+  private cachePath: string;
   constructor(private options: Options) {
     this.excludeCwds = new Set(options.excludeCwds.map(canonical));
+    this.cachePath = join(options.home, ".cache/skill-usage/cache.json");
+    if (options.cache === "use") this.load();
+  }
+  private load() {
+    try {
+      const body = JSON.parse(readFileSync(this.cachePath, "utf8"));
+      if (body?.version !== CACHE_VERSION) return;
+      for (const [id, stored] of Object.entries(
+        body.units as Record<string, StoredUnit>,
+      ))
+        this.previous.set(id, loadUnit(stored));
+    } catch {
+      /* Missing or unreadable cache: scan everything. */
+    }
+  }
+  save() {
+    if (this.options.cache === "off") return;
+    const units: Record<string, StoredUnit> = {};
+    // Keep units of sources not scanned this run; drop vanished inputs of scanned ones
+    for (const [id, unit] of this.previous)
+      if (!(unitSource(id) in this.present)) units[id] = storeUnit(unit);
+    for (const [id, unit] of this.units)
+      if (unit.fingerprint) units[id] = storeUnit(unit);
+    try {
+      mkdirSync(dirname(this.cachePath), { recursive: true, mode: 0o700 });
+      const temporary = `${this.cachePath}.${process.pid}.tmp`;
+      writeFileSync(
+        temporary,
+        JSON.stringify({ version: CACHE_VERSION, units }),
+        { mode: 0o600 },
+      );
+      renameSync(temporary, this.cachePath);
+    } catch (error) {
+      if (this.options.verbose)
+        console.error(
+          `Cache not written: ${error instanceof Error ? error.message : error}`,
+        );
+    }
+  }
+  // Reuse the cached unit when its input is unchanged
+  private reuse(id: string, fingerprint: string): boolean {
+    const cached = this.previous.get(id);
+    if (!cached || cached.fingerprint !== fingerprint) return false;
+    this.units.set(id, cached);
+    return true;
+  }
+  private open(id: string, fingerprint: string, base?: Unit): Unit {
+    const unit = base ?? newUnit();
+    unit.fingerprint = fingerprint;
+    this.units.set(id, unit);
+    this.unit = unit;
+    return unit;
+  }
+  // Drop everything the current unit holds, e.g. when an incremental read must start over
+  private reset() {
+    const fresh = newUnit(this.unit.fingerprint);
+    Object.assign(this.unit, fresh);
+  }
+  private fail(message: string) {
+    this.unit.partial = true;
+    this.unit.errors.add(message);
   }
   private session(provider: string, sid: string, cwd?: string) {
-    this.sessions.add(key(provider, sid));
-    if (cwd && this.excludeCwds.has(canonical(cwd)))
-      this.excluded.add(key(provider, sid));
+    const id = key(provider, sid),
+      cwds = this.unit.sessions.get(id) ?? new Set<string>();
+    if (cwd) cwds.add(cwd);
+    this.unit.sessions.set(id, cwds);
   }
   private add(
     provider: string,
@@ -339,21 +566,13 @@ class Audit {
           : stamp;
       time = new Date(utc).toISOString().replace("Z", "+00:00");
     } catch {
-      this.sources[source].status = "partial";
-      this.errors.add(`${source}: invalid skill-evidence timestamp (${event})`);
+      this.fail(`${source}: invalid skill-evidence timestamp (${event})`);
       return;
     }
-    const day = time.slice(0, 10);
-    if (
-      (this.options.since && day < this.options.since) ||
-      (this.options.until && day > this.options.until)
-    )
-      return;
-    for (const skill of names)
-      this.observations.set(
-        key(provider, session, skill, time, kind, source, event),
-        { provider, session, skill, time, kind, source, event },
-      );
+    for (const skill of names) {
+      const o = { provider, session, skill, time, kind, source, event };
+      this.unit.observations.set(observationKey(o), o);
+    }
   }
   private tool(
     provider: string,
@@ -367,9 +586,9 @@ class Audit {
   ) {
     if (event) {
       const id = key(provider, event),
-        sessions = this.toolSessions.get(id) ?? new Set<string>();
+        sessions = this.unit.tools.get(id) ?? new Set<string>();
       sessions.add(sid);
-      this.toolSessions.set(id, sessions);
+      this.unit.tools.set(id, sessions);
     }
     const kind = ["skill", "use_skill"].includes(
       name.split(".").at(-1)?.toLowerCase() ?? "",
@@ -387,15 +606,32 @@ class Audit {
     );
   }
   private begin(source: string, present: boolean) {
-    this.sources[source] = {
-      status: present ? "available" : "missing",
-      records: 0,
-    };
+    this.present[source] = present;
     if (present && this.options.verbose) console.error(`Scanning ${source}`);
   }
-  private database(path: string, source: string, read: (db: Database) => void) {
-    this.begin(source, existsSync(path));
-    if (!existsSync(path)) return;
+  // One database = one unit. Whole: reused while the files are unchanged. Incremental: the
+  // cached unit (same file identity, accepted by `valid`) is the base that `read` extends.
+  private database(
+    path: string,
+    source: string,
+    read: (db: Database) => void,
+    incremental?: { valid?: (unit: Unit) => boolean },
+  ) {
+    const present = existsSync(path);
+    this.begin(source, present);
+    if (!present) return;
+    const fingerprint = incremental
+      ? fileIdentity(path)
+      : `${fileStamp(path)}|${fileStamp(path + "-wal")}`;
+    if (!incremental && this.reuse(source, fingerprint)) return;
+    const cached = this.previous.get(source),
+      base =
+        incremental &&
+        cached?.fingerprint === fingerprint &&
+        (incremental.valid?.(cached) ?? true)
+          ? cached
+          : undefined;
+    const unit = this.open(source, fingerprint, base);
     let db: Database | undefined;
     try {
       db = new Database(path, { readonly: true, create: false });
@@ -403,8 +639,8 @@ class Audit {
       db.run("BEGIN");
       read(db);
     } catch (error) {
-      this.sources[source].status = "partial";
-      this.errors.add(
+      unit.fingerprint = ""; // incomplete: scan again next time
+      this.fail(
         `${source}: ${error instanceof Error ? error.message : "database error"}`,
       );
     } finally {
@@ -421,6 +657,14 @@ class Audit {
       else if (entry.isFile() && entry.name.endsWith(".jsonl")) yield path;
     }
   }
+  // Open a unit for a JSONL file unless the cached one is still current
+  private jsonlUnit(source: string, path: string): boolean {
+    const id = `${source}\0${path}`,
+      fingerprint = fileStamp(path);
+    if (this.reuse(id, fingerprint)) return false;
+    this.open(id, fingerprint);
+    return true;
+  }
   private async *jsonl(
     path: string,
     source: string,
@@ -435,11 +679,10 @@ class Audit {
           const item: unknown = JSON.parse(line);
           if (!item || Array.isArray(item) || typeof item !== "object")
             throw new Error();
-          this.sources[source].records++;
+          this.unit.records++;
           yield record(item);
         } catch {
-          this.sources[source].status = "partial";
-          this.errors.add(
+          this.fail(
             `${source}: ${relative(this.options.home, path)}:${lineNumber}: invalid JSONL object`,
           );
         }
@@ -459,6 +702,7 @@ class Audit {
     for (const path of roots
       .flatMap((root) => [...this.files(root)])
       .sort(compare)) {
+      if (!this.jsonlUnit(source, path)) continue;
       let sid = basename(path, ".jsonl"),
         cwd: string | undefined;
       const calls = new Map<string, { payload: RecordValue; stamp: unknown }>(),
@@ -507,7 +751,7 @@ class Audit {
           db,
           "SELECT thread_id,created_at_ms,item_json FROM thread_items WHERE item_type='commandExecution'",
         )) {
-          this.sources.codex_history.records++;
+          this.unit.records++;
           const item = record(JSON.parse(text(row.item_json))),
             cwd = text(item.cwd) || undefined;
           this.session("codex", text(row.thread_id), cwd);
@@ -531,6 +775,7 @@ class Audit {
       root = join(this.options.home, ".claude/projects");
     this.begin(source, existsSync(root));
     for (const path of this.files(root)) {
+      if (!this.jsonlUnit(source, path)) continue;
       let sid = basename(path, ".jsonl"),
         cwd: string | undefined;
       const calls = new Map<string, { part: RecordValue; stamp: unknown }>(),
@@ -599,6 +844,24 @@ class Audit {
         );
         if (!tables.has("part") && !tables.has("session_message"))
           throw new Error("no supported OpenCode history tables");
+        // part: new rows by rowid plus unfinished tool calls; session_message (small): by
+        // time_updated. Without those columns every run is a full scan.
+        const tracked =
+            !tables.has("session_message") ||
+            columns(db, "session_message").has("time_updated"),
+          window = () =>
+            tables.has("part") && columns(db, "part").has("id")
+              ? rowWindow(db, "part", "id", this.unit.marks, "part.")
+              : undefined;
+        let part = window();
+        if (!tracked || (tables.has("part") && !part?.resume)) {
+          this.reset();
+          part = window();
+        }
+        const unit = this.unit,
+          since = tracked ? Number(unit.marks.session_message ?? 0) : 0,
+          updated = tracked ? "time_updated" : "0";
+        let newest = since;
         const directories = new Map<string, string>();
         for (const table of ["session", "session_v2"])
           if (tables.has(table)) {
@@ -607,60 +870,110 @@ class Audit {
               directories.set(text(row.id), text(row.directory));
             }
           }
-        const queries: string[] = [];
-        if (tables.has("part"))
-          queries.push(`SELECT session_id,message_id AS mid,json_extract(data,'$.callID') AS call,
-        json_extract(data,'$.tool') AS name,json_extract(data,'$.state.status') AS status,
-        json_extract(data,'$.state.input') AS args,time_created AS stamp FROM part WHERE json_extract(data,'$.type')='tool'`);
-        if (tables.has("session_message"))
-          queries.push(`SELECT m.session_id,m.id AS mid,json_extract(t.value,'$.id') AS call,
-        json_extract(t.value,'$.name') AS name,json_extract(t.value,'$.state.status') AS status,
-        json_extract(t.value,'$.state.input') AS args,m.time_created AS stamp
-        FROM session_message m,json_each(m.data,'$.content') t WHERE m.type='assistant' AND json_extract(t.value,'$.type')='tool'`);
-        for (const query of queries)
-          for (const row of rows(db, query)) {
-            this.sources.opencode_db.records++;
-            const sid = text(row.session_id);
-            this.session("opencode", sid, directories.get(sid));
-            if (row.status === "completed")
-              this.tool(
-                "opencode",
-                sid,
-                text(row.name),
-                row.args ? JSON.parse(text(row.args)) : {},
-                row.stamp,
-                "opencode_db",
-                text(row.call || row.mid),
-                directories.get(sid),
-              );
-          }
-        const expansions: string[] = [];
-        if (tables.has("part") && tables.has("message"))
-          expansions.push(`SELECT p.session_id,p.id,p.time_created AS stamp,json_extract(p.data,'$.text') AS text
-        FROM part p JOIN message m ON m.id=p.message_id WHERE json_extract(m.data,'$.role')='user'
-        AND json_extract(p.data,'$.type')='text' AND p.data LIKE '%Base directory for this skill:%'`);
-        if (tables.has("session_message"))
-          expansions.push(`SELECT session_id,id,time_created AS stamp,json_extract(data,'$.text') AS text
-        FROM session_message WHERE type IN ('user','synthetic') AND data LIKE '%Base directory for this skill:%'`);
-        for (const query of expansions)
-          for (const row of rows(db, query)) {
-            this.sources.opencode_db.records++;
-            const sid = text(row.session_id);
-            this.session("opencode", sid, directories.get(sid));
-            this.add(
+        const call = (row: RecordValue) => {
+          unit.rowKeys.add(
+            key("call", text(row.id), text(row.mid), text(row.call)),
+          );
+          const sid = text(row.session_id);
+          this.session("opencode", sid, directories.get(sid));
+          if (row.status === "completed")
+            this.tool(
               "opencode",
               sid,
-              expandedSkills(row.text),
+              text(row.name),
+              row.args ? JSON.parse(text(row.args)) : {},
               row.stamp,
-              "expanded_prompt",
               "opencode_db",
-              text(row.id),
+              text(row.call || row.mid),
+              directories.get(sid),
             );
+        };
+        const expansion = (row: RecordValue) => {
+          unit.rowKeys.add(key("text", text(row.id)));
+          const sid = text(row.session_id);
+          this.session("opencode", sid, directories.get(sid));
+          this.add(
+            "opencode",
+            sid,
+            expandedSkills(row.text),
+            row.stamp,
+            "expanded_prompt",
+            "opencode_db",
+            text(row.id),
+          );
+        };
+        const marker = "'%Base directory for this skill:%'";
+        if (tables.has("part")) {
+          // One pass over the large table for both tool calls and expanded prompts
+          const role = tables.has("message")
+              ? db.query<RecordValue, [string]>(
+                  "SELECT json_extract(data,'$.role') AS role FROM message WHERE id=?",
+                )
+              : undefined,
+            unfinished: string[] = [],
+            select = `SELECT session_id,message_id AS mid,id,time_created AS stamp,
+        json_extract(data,'$.type') AS type,json_extract(data,'$.callID') AS call,
+        json_extract(data,'$.tool') AS name,json_extract(data,'$.state.status') AS status,
+        json_extract(data,'$.state.input') AS args,
+        CASE WHEN data LIKE ${marker} THEN json_extract(data,'$.text') END AS text
+        FROM part WHERE (json_extract(data,'$.type')='tool' OR data LIKE ${marker})`;
+          for (const [where, params] of part?.batches ?? [["1", []]])
+            for (const row of db
+              .query<RecordValue, (string | number)[]>(`${select} AND ${where}`)
+              .iterate(...params)) {
+              if (row.type === "tool") {
+                if (!["completed", "error"].includes(text(row.status)))
+                  unfinished.push(text(row.id));
+                call(row);
+              } else if (
+                row.type === "text" &&
+                row.text !== null &&
+                role &&
+                role.get(text(row.mid))?.role === "user"
+              )
+                expansion(row);
+            }
+          part?.commit(unfinished);
+        }
+        if (tables.has("session_message")) {
+          for (const row of db
+            .query<RecordValue, [number]>(
+              `SELECT m.session_id,m.id AS mid,json_extract(t.value,'$.id') AS call,
+        json_extract(t.value,'$.name') AS name,json_extract(t.value,'$.state.status') AS status,
+        json_extract(t.value,'$.state.input') AS args,m.time_created AS stamp,${tracked ? "m.time_updated" : "0"} AS updated
+        FROM session_message m,json_each(m.data,'$.content') t
+        WHERE ${tracked ? "m.time_updated" : "0"} >= ? AND m.type='assistant' AND json_extract(t.value,'$.type')='tool'`,
+            )
+            .iterate(since)) {
+            newest = Math.max(newest, Number(row.updated) || 0);
+            call(row);
           }
+          for (const row of db
+            .query<RecordValue, [number]>(
+              `SELECT session_id,id,time_created AS stamp,${updated} AS updated,json_extract(data,'$.text') AS text
+        FROM session_message WHERE ${updated} >= ? AND type IN ('user','synthetic') AND data LIKE ${marker}`,
+            )
+            .iterate(since)) {
+            newest = Math.max(newest, Number(row.updated) || 0);
+            expansion(row);
+          }
+          if (tracked)
+            unit.marks.session_message = Math.max(
+              since,
+              newest - OPENCODE_OVERLAP_MS,
+            );
+        }
       },
+      { valid: () => true },
     );
   }
   scanT3() {
+    // T3 rows are matched to sessions of the other providers scanned in the same run;
+    // a cached T3 unit is only valid for the same set of providers
+    const scope = this.options.sources
+      .filter((s) => s !== "t3")
+      .sort(compare)
+      .join(",");
     this.database(
       join(this.options.home, ".t3/userdata/statev2.sqlite"),
       "t3_history",
@@ -678,51 +991,90 @@ class Audit {
               sid: text(ref.nativeId),
             });
         }
-        const query = `SELECT thread_id,provider_thread_id,payload_json FROM orchestration_v2_projection_turn_items WHERE type IN ('command_execution','dynamic_tool')`;
-        for (const row of rows(db, query)) {
-          this.sources.t3_history.records++;
-          const item = record(JSON.parse(text(row.payload_json)));
-          if (
-            item.status !== "completed" ||
-            item.exitCode ||
-            failedResult(item.output)
-          )
-            continue;
-          const ref = record(item.nativeItemRef),
-            thread = text(row.thread_id);
-          let { provider, sid } = mapping.get(text(row.provider_thread_id)) ?? {
-            provider: providerName(ref.driver) || "t3",
-            sid: thread,
-          };
-          const candidates = this.toolSessions.get(
-            key(provider, text(ref.nativeId)),
-          );
-          if (candidates?.size === 1) sid = [...candidates][0];
-          else if (provider === "claude") {
-            const match = decodeURIComponent(thread).match(/:(a[0-9a-f]+)$/);
-            if (match) sid = match[1];
-          }
-          for (const imported of PROVIDERS.slice(0, -1))
-            if (thread.startsWith(`import:${imported}:`)) {
-              provider = imported;
-              sid = thread.slice(`import:${imported}:`.length);
-            }
-          this.session(provider, sid);
-          const name =
-            item.type === "command_execution"
-              ? "command_execution"
-              : text(item.toolName);
-          this.tool(
-            provider,
-            sid,
-            name,
-            name === "command_execution" ? { command: item.input } : item.input,
-            item.startedAt || item.updatedAt,
-            "t3_history",
-            text(ref.nativeId || item.id),
-          );
+        const table = "orchestration_v2_projection_turn_items",
+          cols = columns(db, table),
+          // Incremental by rowid needs the row key and status; otherwise a full scan
+          incremental = cols.has("turn_item_id") && cols.has("status");
+        let window = incremental
+          ? rowWindow(db, table, "turn_item_id", this.unit.marks, "")
+          : undefined;
+        if (!window?.resume) {
+          this.reset();
+          if (incremental)
+            window = rowWindow(db, table, "turn_item_id", this.unit.marks, "");
         }
+        const unit = this.unit,
+          select = `SELECT ${incremental ? "turn_item_id AS id,status AS state," : ""}thread_id,provider_thread_id,payload_json FROM ${table} WHERE type IN ('command_execution','dynamic_tool')`;
+        // Tool events of the other providers in this run, plus T3's own
+        const others = new Map<string, Set<string>>();
+        for (const other of this.units.values())
+          if (other !== unit)
+            for (const [id, sids] of other.tools) {
+              const merged = others.get(id) ?? new Set<string>();
+              for (const sid of sids) merged.add(sid);
+              others.set(id, merged);
+            }
+        const candidates = (id: string) => {
+          const a = others.get(id),
+            b = unit.tools.get(id);
+          return a && b ? new Set([...a, ...b]) : (a ?? b);
+        };
+        const unfinished: string[] = [];
+        for (const [where, params] of window?.batches ?? [["1", []]])
+          for (const row of db
+            .query<RecordValue, (string | number)[]>(`${select} AND ${where}`)
+            .iterate(...params)) {
+            if (incremental) unit.rowKeys.add(text(row.id));
+            else unit.records++;
+            if (incremental && !T3_FINAL.has(text(row.state)))
+              unfinished.push(text(row.id));
+            const item = record(JSON.parse(text(row.payload_json)));
+            if (
+              item.status !== "completed" ||
+              item.exitCode ||
+              failedResult(item.output)
+            )
+              continue;
+            const ref = record(item.nativeItemRef),
+              thread = text(row.thread_id);
+            let { provider, sid } = mapping.get(
+              text(row.provider_thread_id),
+            ) ?? {
+              provider: providerName(ref.driver) || "t3",
+              sid: thread,
+            };
+            const matches = candidates(key(provider, text(ref.nativeId)));
+            if (matches?.size === 1) sid = [...matches][0];
+            else if (provider === "claude") {
+              const match = decodeURIComponent(thread).match(/:(a[0-9a-f]+)$/);
+              if (match) sid = match[1];
+            }
+            for (const imported of PROVIDERS.slice(0, -1))
+              if (thread.startsWith(`import:${imported}:`)) {
+                provider = imported;
+                sid = thread.slice(`import:${imported}:`.length);
+              }
+            this.session(provider, sid);
+            const name =
+              item.type === "command_execution"
+                ? "command_execution"
+                : text(item.toolName);
+            this.tool(
+              provider,
+              sid,
+              name,
+              name === "command_execution"
+                ? { command: item.input }
+                : item.input,
+              item.startedAt || item.updatedAt,
+              "t3_history",
+              text(ref.nativeId || item.id),
+            );
+          }
+        window?.commit(unfinished);
+        unit.marks.scope = scope;
       },
+      { valid: (cached) => cached.marks.scope === scope },
     );
   }
   report(): Report {
@@ -731,23 +1083,51 @@ class Audit {
       this.options.skillsDirs,
     );
     for (const error of inventory.errors) this.errors.add(error);
-    const fields: (keyof Observation)[] = [
-      "provider",
-      "session",
-      "skill",
-      "time",
-      "kind",
-      "source",
-      "event",
-    ];
-    const observations = [...this.observations.values()]
-      .filter(
-        (o) =>
-          !this.excluded.has(key(o.provider, o.session)) &&
-          (this.options.includeUninstalled || inventory.skills.has(o.skill)),
-      )
+    const sources: Record<string, Source> = {},
+      sessions = new Map<string, Set<string>>(),
+      merged = new Map<string, Observation>();
+    for (const [source, present] of Object.entries(this.present))
+      sources[source] = {
+        status: present ? "available" : "missing",
+        records: 0,
+      };
+    for (const [id, unit] of this.units) {
+      const source = sources[unitSource(id)];
+      source.records += unit.records + unit.rowKeys.size;
+      if (unit.partial) source.status = "partial";
+      for (const error of unit.errors) this.errors.add(error);
+      for (const [session, cwds] of unit.sessions) {
+        const all = sessions.get(session) ?? new Set<string>();
+        for (const cwd of cwds) all.add(cwd);
+        sessions.set(session, all);
+      }
+      for (const [k, o] of unit.observations) merged.set(k, o);
+    }
+    // Excluded sessions: any working directory matches an --exclude-cwd
+    const excluded = new Set<string>();
+    if (this.excludeCwds.size) {
+      const canonicalCwd = new Map<string, string>();
+      for (const [session, cwds] of sessions)
+        for (const cwd of cwds) {
+          if (!canonicalCwd.has(cwd)) canonicalCwd.set(cwd, canonical(cwd));
+          if (this.excludeCwds.has(canonicalCwd.get(cwd) ?? "")) {
+            excluded.add(session);
+            break;
+          }
+        }
+    }
+    const observations = [...merged.values()]
+      .filter((o) => {
+        const day = o.time.slice(0, 10);
+        return (
+          !(this.options.since && day < this.options.since) &&
+          !(this.options.until && day > this.options.until) &&
+          !excluded.has(key(o.provider, o.session)) &&
+          (this.options.includeUninstalled || inventory.skills.has(o.skill))
+        );
+      })
       .sort((a, b) => {
-        for (const field of fields) {
+        for (const field of OBSERVATION_FIELDS) {
           const order = compare(a[field], b[field]);
           if (order) return order;
         }
@@ -774,6 +1154,7 @@ class Audit {
     }
     const ranked = [...bySkill]
       .map(([skill, items]) => ({ skill, ...count(items) }))
+      .filter((row) => !this.options.unused || row.sessions === 0)
       .sort(
         (a, b) =>
           (this.options.last === null
@@ -810,13 +1191,14 @@ class Audit {
         include_uninstalled: this.options.includeUninstalled,
         top: this.options.top,
         last: this.options.last,
+        unused: this.options.unused,
       },
       installed_skills: [...inventory.skills].sort(compare),
       matching_skills: ranked.length,
       observed_utc_range: times.length
         ? [times[0], times[times.length - 1]]
         : [],
-      sessions_scanned: [...this.sessions].filter((s) => !this.excluded.has(s))
+      sessions_scanned: [...sessions.keys()].filter((s) => !excluded.has(s))
         .length,
       sessions_with_loads: new Set(
         [...pairs.values()].map((o) => key(o.provider, o.session)),
@@ -824,7 +1206,7 @@ class Audit {
       skill_session_pairs: pairs.size,
       skills,
       groups,
-      sources: this.sources,
+      sources,
       errors: [...this.errors].sort(compare),
       ...(this.options.evidence
         ? { evidence: observations.filter((row) => shown.has(row.skill)) }
@@ -835,6 +1217,7 @@ class Audit {
 
 class ArgumentError extends Error {}
 const HELP = `Audit saved skill usage. All source databases are read-only.
+Scan results are cached in ~/.cache/skill-usage; later runs read only what changed.
 
 Usage: skills usage [options]
   --home PATH           History root (default: current user's home)
@@ -843,13 +1226,20 @@ Usage: skills usage [options]
   --until YYYY-MM-DD    Inclusive UTC end date
   --top N               Show the N most-used skills
   --last N              Show the N least-used skills, including zero usage
+  --unused              Show only installed skills without any usage
+  --list-unused         Same as --unused --format names, e.g.
+                        skills usage --list-unused | skills cleanup
   --include-uninstalled Include historical skills no longer installed
   --skills-dir PATH     Also discover skills in this directory; repeatable
   --exclude-cwd PATH    Exclude whole sessions; repeatable
   --group NAME=A,B      Count unique sessions across member skills; repeatable
-  --format table|json   Output format (default: table)
+  --format table|json|names
+                        Output format (default: table); names prints one skill
+                        per line, warnings go to stderr
   --evidence            Include event identifiers and timestamps in JSON
   --output PATH         Atomically write a report instead of stdout
+  --refresh             Rescan all histories and rebuild the cache
+  --no-cache            Scan without reading or writing the cache
   --verbose             Print source progress to stderr
   --help                Show this help
 `;
@@ -874,6 +1264,8 @@ function parseOptions(rawArgs: string[]): Options {
     skillsDirs: [],
     top: null,
     last: null,
+    unused: false,
+    cache: "use",
   };
   const value = (index: number): string => {
     if (!args[index + 1] || args[index + 1].startsWith("--"))
@@ -932,10 +1324,17 @@ function parseOptions(rawArgs: string[]): Options {
         else options.last = count;
         break;
       }
+      case "--unused":
+        options.unused = true;
+        break;
+      case "--list-unused":
+        options.unused = true;
+        options.format = "names";
+        break;
       case "--format": {
         const format = value(i++);
-        if (format !== "table" && format !== "json")
-          throw new ArgumentError("--format expects table or json");
+        if (format !== "table" && format !== "json" && format !== "names")
+          throw new ArgumentError("--format expects table, json, or names");
         options.format = format;
         break;
       }
@@ -958,6 +1357,12 @@ function parseOptions(rawArgs: string[]): Options {
         );
         break;
       }
+      case "--refresh":
+        options.cache = "refresh";
+        break;
+      case "--no-cache":
+        options.cache = "off";
+        break;
       case "--evidence":
         options.evidence = true;
         break;
@@ -1009,6 +1414,11 @@ function stableValue(value: unknown): unknown {
         .map(([k, v]) => [k, stableValue(v)]),
     );
   return value;
+}
+function names(report: Report): string {
+  for (const error of report.errors)
+    process.stderr.write(`skills usage: warning: ${error}\n`);
+  return report.skills.map((row) => `${row.skill}\n`).join("");
 }
 function table(report: Report): string {
   const providers = [
@@ -1087,13 +1497,16 @@ async function main(): Promise<number> {
   if (options.sources.includes("claude")) await audit.scanClaude();
   if (options.sources.includes("opencode")) audit.scanOpencode();
   if (options.sources.includes("t3")) audit.scanT3();
+  audit.save();
   const report = audit.report();
   if (Object.values(report.sources).every((s) => s.status === "missing"))
     report.errors.push("No supported history sources found");
   const rendered =
     options.format === "json"
       ? JSON.stringify(stableValue(report), null, 2) + "\n"
-      : table(report);
+      : options.format === "names"
+        ? names(report)
+        : table(report);
   if (options.output) {
     mkdirSync(dirname(options.output), { recursive: true });
     const temporary = mkdtempSync(

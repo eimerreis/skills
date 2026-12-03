@@ -18,6 +18,7 @@
 #                                 a machine only lists what it would remove)
 #   ~/.agents/bin/sync --pull     fast-forward this repo first
 #   ~/.agents/bin/sync --update   also update installed third-party skills
+#   skills sync --interactive     first pick which skills to keep (bin/sync-interactive)
 #
 # Runs automatically after `skills pull` via .githooks/post-merge.
 # Bash 3.2 compatible (macOS).
@@ -26,11 +27,14 @@ set -eo pipefail
 . "$(dirname "$0")/lib.sh"
 
 pull=0 update=0
+interactive=0
 for arg in "$@"; do
   case "$arg" in
     --pull) pull=1 ;;
     --update) update=1 ;;
-    *) echo "usage: $0 [--pull] [--update]" >&2; exit 2 ;;
+    -i | --interactive) interactive=1 ;;
+    -h | --help) sed -n '2,/^[^#]/{/^#/!q;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+    *) echo "usage: skills sync [--pull] [--update] [--interactive]" >&2; exit 2 ;;
   esac
 done
 
@@ -42,6 +46,9 @@ if [[ $pull == 1 ]]; then
 fi
 
 [[ -f "$MANIFEST" ]] || { say "no $MANIFEST"; exit 0; }
+if [[ $interactive == 1 ]]; then
+  "$(dirname "$0")/sync-interactive" || exit $?
+fi
 need_tools || { say "skipped" >&2; exit 0; }
 
 # Never wait for hidden prompts (host keys, credentials): fail instead
@@ -66,10 +73,12 @@ agent_args=()
 #    installs are never touched)
 extra=()
 local_ones=$(local_installs)
+kept=$(kept_skills)
 for n in $(locked); do
   grep -qxF "$n" <<<"$wanted" && continue
   grep -qxF "$n" <<<"$own" && continue
   grep -qxF "$n" <<<"$local_ones" && continue
+  grep -qxF "$n" <<<"$kept" && continue
   extra+=("$n")
 done
 # First sync on a machine only reports: nothing is removed before you could declare it
@@ -157,6 +166,7 @@ for d in "$AGENTS_DIR"/skills/*/; do
   grep -qxF "$n" <<<"$own" && continue
   grep -qxF "$n" <<<"$wanted" && continue
   grep -qxF "$n" <<<"$locked_now" && continue
+  grep -qxF "$n" <<<"$kept" && continue
   say "unmanaged: skills/$n (not in skills.json, not installed by npx skills — remove by hand if unwanted)"
 done
 

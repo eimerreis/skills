@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Pick which skills this machine keeps; the selection becomes the committed truth.
+# Run by `skills sync --interactive`, which then syncs as usual.
+#
+# Every skill is listed with its state, source and description, all selected
+# (↑/↓ move, space toggles, a all/none, enter confirms, q cancels). After a summary and a
+# y/N confirmation:
+#   kept npx skills from GitHub          -> declared in skills.json
+#   kept npx skills from other sources   -> declared in skills.local.json
+#   kept skills without a source         -> "keep" list in skills.local.json (files stay)
+#   kept uncommitted skills.json entries -> committed
+#   unchecked tracked skills             -> skills remove (own: deletion; declared: entry dropped)
+#   unchecked local skills               -> skills cleanup (deleted from disk)
+# skills.json and own-skill deletions are committed to this repo, skills.local.json to
+# dotfiles. Nothing is pushed.
+#
+# Bash 3.2 compatible (macOS).
+set -eo pipefail
+
+. "$(dirname "$0")/lib.sh"
+
+need_tools
+{ : </dev/tty; } 2>/dev/null || { say "sync --interactive needs a terminal" >&2; exit 1; }
+
+states=$(skill_states)
+[[ -n "$states" ]] || { say "no skills"; exit 0; }
+
+names=() kinds=() sources=() labels=()
+width=0
+while IFS=$'\t' read -r n _ _; do ((${#n} > width)) && width=${#n}; done <<<"$states"
+while IFS=$'\t' read -r n state src; do
+  names+=("$n") kinds+=("$state") sources+=("$src")
+  shown=$src
+  [[ "$src" == "skills/$n" ]] && shown=repo
+  [[ ${#shown} -gt 28 ]] && shown="..${shown: -26}"
+  labels+=("$(printf '%-*s  %-11s %-28s %s' "$width" "$n" "$state" "$shown" \
+    "$(skill_description "$AGENTS_DIR/skills/$n")")")
+done <<<"$states"
+
+pick_many "Skills to keep" "${labels[@]}" || { say "cancelled — nothing changed"; exit 1; }
+picked=" ${PICKED[*]} "
+
+declare_public=() declare_private=() keep_add=() commit_trial=() remove_tracked=() remove_local=()
+for ((i = 0; i < ${#names[@]}; i++)); do
+  n=${names[i]} state=${kinds[i]} src=${sources[i]}
+  if [[ "$picked" == *" $i "* ]]; then
+    case "$state" in
+      npx)
+        if [[ "$(jq -r --arg n "$n" '.skills[$n].sourceType // ""' "$LOCK")" == github ]]; then
+          declare_public+=("$src"$'\t'"$n")
+        else
+          declare_private+=("$src"$'\t'"$n")
+        fi ;;
+      local-path | unmanaged | not-a-skill) keep_add+=("$n") ;;
+      trial) commit_trial+=("$n") ;;
+    esac
+  else
+    case "$state" in
+      own | declared | private | trial | missing) remove_tracked+=("$n") ;;
+      *) remove_local+=("$n") ;;
+    esac
+  fi
+done
+
+names_of() { local e; for e in "$@"; do printf '%s ' "${e#*$'\t'}"; done; }
+changes=0
+show() {
+  [[ $# -gt 1 ]] || return 0
+  local label=$1; shift
+  printf '  %-34s %s\n' "$label ($#):" "$*" | fold -s -w 110 | sed '2,$s/^/                                      /'
+  changes=1
+}
+echo "Planned changes:"
+show "remove tracked (skills remove)" "${remove_tracked[@]}"
+show "delete local (skills cleanup)" "${remove_local[@]}"
+show "declare in skills.json" $(names_of "${declare_public[@]}")
+show "declare in skills.local.json" $(names_of "${declare_private[@]}")
+show "keep list in skills.local.json" "${keep_add[@]}"
+show "commit skills.json entries" "${commit_trial[@]}"
+if [[ $changes == 0 ]]; then
+  say "selection unchanged"
+else
+  printf 'skills: apply and commit? [y/N] ' >/dev/tty
+  read -r reply </dev/tty || reply=
+  [[ "$reply" == [yY]* ]] || { say "nothing changed"; exit 1; }
+fi
+
+own_removed=()
+own=$(own_skills)
+for n in "${remove_tracked[@]}"; do grep -qxF "$n" <<<"$own" && own_removed+=("skills/$n"); done
+[[ ${#remove_tracked[@]} -eq 0 ]] || SKILLS_NO_HINTS=1 "$(dirname "$0")/remove" "${remove_tracked[@]}"
+[[ ${#remove_local[@]} -eq 0 ]] || "$(dirname "$0")/cleanup" "${remove_local[@]}"
+
+# Declarations: <source>\t<name> pairs into a manifest's "skills"
+declare_in() {
+  local file=$1 tmp; shift
+  [[ $# -gt 0 ]] || return 0
+  [[ -f "$file" ]] || echo '{"skills": {}}' >"$file"
+  tmp=$(mktemp "$file.XXXXXX")
+  jq --argjson add "$(printf '%s\n' "$@" | jq -R 'split("\t") | {source: .[0], name: .[1]}' | jq -s .)" '
+    reduce $add[] as $a (.; .skills[$a.source] = ((.skills[$a.source] // []) + [$a.name] | unique))' \
+    "$file" >"$tmp"
+  mv "$tmp" "$file"
+}
+declare_in "$MANIFEST" "${declare_public[@]}"
+declare_in "$LOCAL_MANIFEST" "${declare_private[@]}"
+if [[ ${#keep_add[@]} -gt 0 ]]; then
+  [[ -f "$LOCAL_MANIFEST" ]] || echo '{"skills": {}}' >"$LOCAL_MANIFEST"
+  tmp=$(mktemp "$LOCAL_MANIFEST.XXXXXX")
+  jq --argjson add "$(printf '%s\n' "${keep_add[@]}" | jq -R . | jq -s .)" \
+    '.keep = ((.keep // []) + $add | unique)' "$LOCAL_MANIFEST" >"$tmp"
+  mv "$tmp" "$LOCAL_MANIFEST"
+fi
+
+# Commit only the selection's files; other local changes stay uncommitted
+message="Update skill selection"
+paths=()
+sk diff --quiet HEAD -- skills.json 2>/dev/null || paths+=(skills.json)
+paths+=("${own_removed[@]}")
+if [[ ${#paths[@]} -gt 0 ]]; then
+  sk commit -q -m "$message" -- "${paths[@]}"
+  say "committed to skills repo: ${paths[*]} — publish: skills push"
+fi
+dotfiles=$(dotfiles_git_dir)
+if [[ -f "$LOCAL_MANIFEST" ]]; then
+  if [[ -n "$dotfiles" ]] &&
+    git --git-dir="$dotfiles" --work-tree="$HOME" ls-files --error-unmatch "$LOCAL_MANIFEST" >/dev/null 2>&1; then
+    if ! git --git-dir="$dotfiles" --work-tree="$HOME" diff --quiet HEAD -- "$LOCAL_MANIFEST"; then
+      git --git-dir="$dotfiles" --work-tree="$HOME" commit -q -m "$message" -- "$LOCAL_MANIFEST"
+      say "committed to dotfiles: ~/.agents/skills.local.json — publish: dotfiles push"
+    fi
+  elif [[ ${#declare_private[@]} -gt 0 || ${#keep_add[@]} -gt 0 ]]; then
+    say "skills.local.json edited; not tracked in dotfiles — commit it there by hand"
+  fi
+fi

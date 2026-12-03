@@ -40,6 +40,26 @@ skills config alias.usage '!exec "$HOME/.agents/bin/audit-skill-usage"'
   removes every skill the committed `skills.json` doesn't declare, plus its uncommitted
   entries (`--dry-run` lists them). Own skills and local-path installs stay.
   `merge.autostash` keeps `skills pull` working with an edited `skills.json`.
+- **Overview**: `skills status` (`bin/status`) prints a table of every skill with its state
+  (`own`, `declared`, `private`, `trial`, `kept`, `local-path`, `npx`, `unmanaged`, `not-a-skill`,
+  `missing`) and source, lists the local-only ones (not in this repo or a manifest), then the
+  repo's `git status -sb`. Plain git status: `skills git status`.
+- **Cleanup**: `skills cleanup [--dry-run] a,b,c` removes local-only skills from disk via
+  `npx skills remove -g`. Refuses own and declared skills; nothing happens unless every name
+  qualifies. Also reads names from stdin, skips tracked ones and lets you pick in a terminal
+  list (↑/↓ move, space toggles, a all/none, enter removes, q cancels):
+  `skills usage --list-unused | skills cleanup` (`--yes` removes all without the picker).
+- **Remove**: `skills remove [--dry-run] a,b,c` removes tracked skills: own ones get their
+  deletion staged, skills.json / skills.local.json entries are dropped and the skill
+  uninstalled. Nothing is committed. Refuses local-only skills.
+- **Interactive selection**: `skills sync --interactive` (`-i`) lists every skill (own,
+  declared, private, local) with state, source and description, all checked. Uncheck to
+  remove; after a summary and confirmation the selection becomes the truth: kept npx skills
+  are declared (GitHub sources in skills.json, others in skills.local.json), kept skills
+  without a source go on the `keep` list of skills.local.json (state `kept`; sync, purge and
+  status leave them alone), unchecked ones go through `skills remove` / `skills cleanup`.
+  skills.json and own-skill deletions are committed here, skills.local.json in dotfiles;
+  nothing is pushed. Then it syncs as usual.
 - **Sync**: `skills sync` (`~/.agents/bin/sync`) installs declared skills that are missing (`npx skills add -g`
   for the declared agents) and removes npx-installed skills that are not declared.
   Directories that are neither own, declared nor npx-installed are only reported.
@@ -73,12 +93,15 @@ skills config alias.usage '!exec "$HOME/.agents/bin/audit-skill-usage"'
 ## Usage audits
 
 `skills usage` (`~/.agents/bin/audit-skill-usage`) deterministically counts sessions with observed
-skill loads across local Codex, Claude, OpenCode, and T3 histories. TypeScript on
+skill loads across local Codex, Claude, OpenCode, and T3 histories. Results are cached in
+`~/.cache/skill-usage`, so repeat runs only read new history (`--refresh` rebuilds,
+`--no-cache` bypasses). TypeScript on
 Bun 1.3+; no runtime dependencies or AI calls. Supports date filters, wrapper groups, and JSON
 snapshots. Setup and sync register the Git alias, which forwards all audit flags.
 Only installed skills are listed by default, including those with zero recorded
 usage. Use `skills usage --top 10` for the most used, `--last 10` for the least
-used, or `--include-uninstalled` to include removed skills. Terminal output is a
+used, `--include-uninstalled` to include removed skills, or `--list-unused` for
+unused skill names one per line (`--format names` works with any filter). Terminal output is a
 bordered table; `--format json` retains machine-readable reports.
 See [audit instructions](docs/skill-usage-audits.md).
 

@@ -11,12 +11,32 @@ It never executes commands found in a transcript.
 skills usage
 ```
 
+## Cache
+
+Scan results are cached in `~/.cache/skill-usage/cache.json` (mode 0600; skill names,
+session and event IDs, no prompt text). Later runs read only what changed:
+
+- JSONL files (Codex, Claude) and the Codex database: reread when size or mtime changes;
+  deleted files drop out.
+- OpenCode `part` and T3 turn items: rows added since the last run (by rowid) plus rows that
+  were still running then. OpenCode `session_message` by `time_updated`.
+- A table that was rebuilt or vacuumed (the row at the stored rowid changed) is rescanned.
+- `--since`, `--until`, and `--exclude-cwd` apply when reporting, so they never invalidate it.
+
+Rows deleted from a database keep their evidence until `skills usage --refresh`, which rescans
+everything and rewrites the cache. `--no-cache` neither reads nor writes it. A cold run takes
+about as long as an uncached one; warm runs take about a second.
+
 ## Repeatable reports
 
 ```sh
 # Rank currently installed skills; zero-usage skills appear in --last.
 skills usage --top 10
 skills usage --last 10
+
+# Installed skills without usage, one name per line, e.g. to clean up local-only ones.
+skills usage --list-unused                     # = --unused --format names
+skills usage --list-unused | skills cleanup    # pick what to remove; skips tracked skills
 
 # Include historical skills that are no longer installed.
 skills usage --top 10 --include-uninstalled

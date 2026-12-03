@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Overview of the skills on this machine: a table of every skill with its state and source,
+# then what exists only locally (cleanup candidates) and the repo's git status.
+#
+#   skills status        (`skills git status` runs plain git status)
+#
+# States: see skill_states in lib.sh. Local only = local-path, npx, unmanaged, not-a-skill.
+# Bash 3.2 compatible (macOS).
+set -eo pipefail
+
+. "$(dirname "$0")/lib.sh"
+
+[[ "${1:-}" == -h || "${1:-}" == --help ]] && { script_help; exit 0; }
+[[ $# -eq 0 ]] || { echo "usage: skills status" >&2; exit 2; }
+need_tools
+
+states=$(skill_states)
+{ printf 'SKILL\tSTATE\tSOURCE\n'; printf '%s\n' "$states"; } | column -t -s $'\t'
+
+names_in() { awk -F'\t' -v s="$1" '$2 ~ "^(" s ")$" { print $1 }' <<<"$states" | paste -sd, -; }
+count() { [[ -n "$1" ]] && tr , '\n' <<<"$1" | wc -l | tr -d ' ' || echo 0; }
+local_only=$(names_in 'local-path|npx|unmanaged|not-a-skill')
+trial=$(names_in trial)
+missing=$(names_in missing)
+
+echo
+if [[ -n "$local_only" ]]; then
+  echo "Local only, not in the repo ($(count "$local_only")):"
+  echo "  $local_only" | sed 's/,/, /g' | fold -s -w 100 | sed -e '2,$s/^/  /' -e 's/ *$//'
+  echo "  remove some: skills cleanup <skill>,<skill>   (skills usage --last 20 shows the least used)"
+else
+  echo "Local only: none"
+fi
+npx_only=$(names_in npx)
+[[ -z "$npx_only" ]] || echo "  npx ($(count "$npx_only")) are undeclared: the next skills sync removes them — keep: skills install <source> <skill>"
+[[ -z "$trial" ]] || echo "Uncommitted in skills.json ($(count "$trial")): ${trial//,/, } — keep: skills commit -m '...' skills.json; drop: skills remove <skill>"
+[[ -z "$missing" ]] || echo "Declared, not installed ($(count "$missing")): ${missing//,/, } — install: skills sync"
+
+echo
+sk status -sb

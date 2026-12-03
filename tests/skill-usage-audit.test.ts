@@ -598,6 +598,155 @@ test("last lists the least-used installed skills with never-used skills first", 
   ]);
 });
 
+test("unused keeps installed skills without usage; list-unused prints bare names", () => {
+  const db = opencode();
+  for (const name of ["alpha", "beta", "gamma"]) installSkill(name);
+  tool(db, "one", "a", "skill", { name: "alpha" });
+  expect(installedReport("--unused").skills).toEqual([
+    { skill: "beta", sessions: 0, providers: {} },
+    { skill: "gamma", sessions: 0, providers: {} },
+  ]);
+  expect(installedReport("--unused").matching_skills).toBe(2);
+  for (const args of [["--list-unused"], ["--unused", "--format", "names"]]) {
+    const result = spawnSync(
+      COMMAND,
+      ["--home", home, "--sources", "opencode", ...args],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("beta\ngamma\n");
+  }
+});
+
+// A cached run must report exactly what a full scan reports
+function expectCacheMatchesFullScan(...args: string[]) {
+  const cached = run("--format", "json", "--evidence", ...args),
+    full = run("--format", "json", "--evidence", "--no-cache", ...args);
+  expect(cached.status, cached.stderr).toBe(full.status);
+  expect(cached.stdout).toBe(full.stdout);
+  return JSON.parse(cached.stdout) as Report;
+}
+
+test("cache picks up new and finished OpenCode tool calls", () => {
+  const db = database(
+    ".local/share/opencode/opencode.db",
+    `CREATE TABLE session(id TEXT PRIMARY KEY,directory TEXT);
+    CREATE TABLE part(id TEXT PRIMARY KEY,message_id TEXT,session_id TEXT,time_created INTEGER,time_updated INTEGER,data TEXT);`,
+  );
+  const part = (
+    id: string,
+    sid: string,
+    skill: string,
+    status: string,
+    updated: number,
+  ) =>
+    db.query("INSERT OR REPLACE INTO part VALUES(?,?,?,?,?,?)").run(
+      id,
+      "m-" + id,
+      sid,
+      OCTOBER_1,
+      updated,
+      JSON.stringify({
+        type: "tool",
+        callID: id,
+        tool: "skill",
+        state: { status, input: { name: skill } },
+      }),
+    );
+  part("a", "one", "alpha", "completed", OCTOBER_1);
+  part("b", "one", "beta", "running", OCTOBER_1);
+  const skills = () =>
+    expectCacheMatchesFullScan(
+      "--sources",
+      "opencode",
+      "--include-uninstalled",
+    ).skills.map((row) => row.skill);
+  expect(skills()).toEqual(["alpha"]);
+  // Finished in place: same rowid, found again as an unfinished call
+  db.query(
+    "UPDATE part SET time_updated=?,data=replace(data,'running','completed') WHERE id='b'",
+  ).run(OCTOBER_2);
+  part("c", "two", "gamma", "completed", OCTOBER_2);
+  expect(skills()).toEqual(["alpha", "beta", "gamma"]);
+  expect(existsSync(join(home, ".cache/skill-usage/cache.json"))).toBe(true);
+});
+
+test("cache picks up new and finished T3 rows and rebuilds for another provider set", () => {
+  const t3 = database(
+    ".t3/userdata/statev2.sqlite",
+    `CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id TEXT,payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY,thread_id TEXT,provider_thread_id TEXT,payload_json TEXT,type TEXT,status TEXT);`,
+  );
+  const item = (id: string, skill: string, status: string) =>
+    t3
+      .query(
+        `INSERT INTO orchestration_v2_projection_turn_items VALUES(?,?,?,?,?,?)
+        ON CONFLICT(turn_item_id) DO UPDATE SET payload_json=excluded.payload_json,status=excluded.status`,
+      )
+      .run(
+        id,
+        "thread-" + id,
+        "provider-" + id,
+        JSON.stringify({
+          id,
+          type: "dynamic_tool",
+          status,
+          toolName: "Skill",
+          input: { skill },
+          startedAt: "2026-10-01T00:00:00Z",
+        }),
+        "dynamic_tool",
+        status,
+      );
+  item("one", "alpha", "completed");
+  item("two", "beta", "running");
+  const skills = (...args: string[]) =>
+    expectCacheMatchesFullScan("--include-uninstalled", ...args).skills.map(
+      (row) => row.skill,
+    );
+  expect(skills("--sources", "t3")).toEqual(["alpha"]);
+  item("two", "beta", "completed");
+  item("three", "gamma", "completed");
+  expect(skills("--sources", "t3")).toEqual(["alpha", "beta", "gamma"]);
+  jsonl(".codex/sessions/one.jsonl", [
+    { type: "session_meta", payload: { id: "thread-one", cwd: "/repo" } },
+    ...codexCall("one", "cat /skills/delta/SKILL.md"),
+  ]);
+  expect(skills()).toEqual(["alpha", "beta", "delta", "gamma"]);
+});
+
+test("cache rereads changed JSONL files, forgets deleted ones, and filters at report time", () => {
+  const file = jsonl(".codex/sessions/one.jsonl", [
+    { type: "session_meta", payload: { id: "one", cwd: "/repo" } },
+    ...codexCall("one", "cat /skills/grilling/SKILL.md"),
+  ]);
+  const second = jsonl(".codex/sessions/two.jsonl", [
+    { type: "session_meta", payload: { id: "two", cwd: "/other" } },
+    ...codexCall("two", "cat /skills/tdd/SKILL.md"),
+  ]);
+  const args = ["--sources", "codex", "--include-uninstalled"];
+  expect(expectCacheMatchesFullScan(...args).skills.length).toBe(2);
+  expect(
+    expectCacheMatchesFullScan(...args, "--exclude-cwd", "/other").skills.map(
+      (row) => row.skill,
+    ),
+  ).toEqual(["grilling"]);
+  expect(
+    expectCacheMatchesFullScan(...args, "--since", "2026-10-02").skills,
+  ).toEqual([]);
+  writeFileSync(
+    file,
+    readFileSync(file, "utf8") +
+      codexCall("three", "cat /skills/lean-grill/SKILL.md")
+        .map((item) => JSON.stringify(item) + "\n")
+        .join(""),
+  );
+  rmSync(second);
+  expect(
+    expectCacheMatchesFullScan(...args).skills.map((row) => row.skill),
+  ).toEqual(["grilling", "lean-grill"]);
+});
+
 test("top and last require positive integers and cannot be combined", () => {
   for (const args of [
     ["--top", "0"],
