@@ -31,8 +31,8 @@ Spend the smallest **CI budget**: each push to a PR branch buys a CI run, and so
 
    Done when every ready and needs-rebase PR is merged or armed, or has moved to needs-human with a reason.
 
-4. **Issues.** Bring every issue a landed PR references in line with what landed: closed if resolved, otherwise a comment naming what landed and what remains.
-   Done when each such issue is closed or carries that comment.
+4. **Issues.** Leave every issue a landed PR references true, and its goal with it, as AGENTS.md › GitHub issues describes.
+   Done when each such task and goal reflects what landed.
 
 5. **Report.** One line per PR: landed, armed, or needs-human with the action only a human can take.
    End with whether each base branch is green after its last landing.

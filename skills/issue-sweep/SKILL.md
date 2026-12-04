@@ -11,11 +11,7 @@ GitHub only; Azure DevOps work items are out of scope.
 Invoking this skill is the go-ahead to close and re-parent issues.
 Every change carries a comment saying why, so the user can reverse it.
 
-Two kinds of issue:
-
-- A **goal** is the user's high-level issue: an outcome, often rich in content.
-- A **task** is a concrete piece of work, usually filed by an agent.
-  It belongs as a sub-issue under a goal (`gh issue edit <task> --parent <goal>`).
+Goals and tasks are defined in AGENTS.md › GitHub issues.
 
 ## Steps
 
@@ -28,7 +24,7 @@ Two kinds of issue:
      Confirm in the code or the merged diff; a merged PR naming the issue is a lead, not proof.
    - **dead**: a duplicate, superseded by a later decision, or a task whose goal is closed.
      Dead needs evidence; age alone is not.
-   - **stray**: a live task without a parent.
+   - **stray**: a live task without a parent, or a top-level outcome missing the `goal` label.
    - **live**: everything else.
 
    Done when every issue has a class, and every done or dead issue has its evidence: the PR, commit, duplicate or decision.
@@ -36,8 +32,8 @@ Two kinds of issue:
 3. **Act.**
    - **done**: close as completed, with a comment naming the PR or commit.
    - **dead**: close as not planned, with a comment naming the duplicate or reason.
-   - **stray**: attach to the goal it serves; when none fits, leave it top-level for the report.
-   - **live** with work landed since its last update: comment what landed and what remains.
+   - **stray**: attach a task to the goal it serves (`gh issue edit <task> --parent <goal>`); label an outcome `goal`; when neither fits, leave it for the report.
+   - **live** with work landed since its last update: make it true, as AGENTS.md › GitHub issues describes.
    - Goals are the user's: close one only when its outcome has landed.
      A goal that looks obsolete goes in the report.
    - Unsure of a class: leave the issue as it is and put it in the report.

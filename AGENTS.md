@@ -21,10 +21,12 @@
 ## GitHub issues
 
 - Applies to GitHub repos only; Azure DevOps follows `AGENTS.local.md`.
-- My issues are goals; file your own issues as sub-issues of the goal they serve (`gh issue create --parent <goal>`).
-- Before starting work, find its issue and tell me which one you are working under; when unsure which issue fits, ask me.
-- Name the issue in the PR with a closing keyword (`Closes #n`).
-- When a work block ends, comment on its issue what landed and what remains.
+- Issues are goals or tasks.
+  A **goal** (label `goal`) is mine: an outcome, written for humans, tracked on the repo's board.
+  A **task** is a sub-issue of a goal (`gh issue create --parent <goal>`), written for agents: the spec, PRD or bug repro the work needs.
+- Before starting work, tell me the task you work under; file it when missing; ask when no goal fits.
+- Name the task in the PR with a closing keyword (`Closes #n`).
+- When a work block ends, leave its issues true: the task says what landed and what remains; the goal's `## Status` section is rewritten to where the goal stands now and what comes next; a goal whose outcome has landed is closed.
 
 ## Pull requests
 
