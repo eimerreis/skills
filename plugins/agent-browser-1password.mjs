@@ -1,113 +1,189 @@
 #!/usr/bin/env node
-// agent-browser credential plugin backed by the 1Password CLI (`op`).
+// agent-browser credential plugin for 1Password.
 //
-// Register (once per machine):
-//   agent-browser plugin add ~/.agents/plugins/agent-browser-1password.mjs --name 1password
-// Use:
-//   agent-browser auth login <profile> --credential-provider 1password --item "<item>"
+// Resolves Login items from agent vaults with read-only 1Password service accounts,
+// so agents log in without seeing passwords. Each agent vault has its own token;
+// the plugin never falls back to the desktop app, so human vaults stay out of reach.
 //
-// <item> is an item name or ID, optionally scoped to a vault as "op://<vault>/<item>".
-// Username and password come from the item's USERNAME/PASSWORD fields, the login URL from
-// its primary website. Optional custom text fields `usernameSelector`, `passwordSelector`
-// and `submitSelector` override agent-browser's form detection.
+// Protocol: one JSON request on stdin, one JSON response on stdout
+// (https://agent-browser.dev/plugins). Handles `plugin.manifest` and `credential.resolve`.
 //
-// Auth relies on op's own session (desktop app integration or `op signin`); no tokens here.
-// Only stdout is parsed by agent-browser, so nothing else is written to it.
+// Usage:
+//   agent-browser auth login <profile> --credential-provider 1password --item "<ref>" [--url <login origin>]
+//   <ref> is "<vault>/<item title or id>", "op://<vault>/<item>", or a bare title/id searched in all agent vaults.
+//   An empty <ref> matches by the request URL's host.
+//
+// Setup (once per token, and after rotating a service account):
+//   agent-browser-1password.mjs setup <vault> [--token-item "<title of token item in Private>"]
+//   Copies the token from 1Password (desktop app) into the macOS Keychain without printing it.
+//
+// Tokens per vault: env AGENT_BROWSER_1PASSWORD_TOKEN_<VAULT> (upper case, "-" -> "_"),
+// else Keychain service "agent-browser-1password", account "<vault>".
+// Vault map override: env AGENT_BROWSER_1PASSWORD_VAULTS='{"<vault>":"<service account>"}'.
 
-import { execFile } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 const PROTOCOL = "agent-browser.plugin.v1";
-const SELECTOR_FIELDS = ["usernameSelector", "passwordSelector", "submitSelector"];
-
-const reply = (body) => {
-  process.stdout.write(JSON.stringify({ protocol: PROTOCOL, ...body }));
-};
-const fail = (userMessage) => reply({ success: false, userMessage });
-
-const readStdin = async () => {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+const KEYCHAIN_SERVICE = "agent-browser-1password";
+const DEFAULT_VAULTS = {
+  "agent-work-test": "agent-work",
+  "agent-freelance-test": "agent-freelance",
+  "agent-freelance-prod": "agent-freelance-prod",
 };
 
-const op = (args) =>
-  new Promise((resolve, reject) => {
-    execFile("op", args, { maxBuffer: 10 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) reject(Object.assign(error, { stderr }));
-      else resolve(stdout);
-    });
-  });
+class UserError extends Error {}
 
-const parseItemRef = (ref) => {
-  const match = /^op:\/\/([^/]+)\/(.+)$/.exec(ref);
-  return match ? { vault: match[1], item: match[2] } : { item: ref };
-};
+function vaults() {
+  const raw = process.env.AGENT_BROWSER_1PASSWORD_VAULTS;
+  return raw ? JSON.parse(raw) : DEFAULT_VAULTS;
+}
 
-const toCredential = (item, fallbackUrl) => {
-  const fields = item.fields ?? [];
-  const byPurpose = (purpose) => fields.find((f) => f.purpose === purpose)?.value;
-  const byLabel = (label) => fields.find((f) => f.label === label)?.value;
-  const url = (item.urls ?? []).find((u) => u.primary)?.href ?? item.urls?.[0]?.href;
+function run(cmd, args, { env, input } = {}) {
+  const result = spawnSync(cmd, args, { encoding: "utf8", env, input });
+  if (result.error) throw new UserError(`Cannot run ${cmd}: ${result.error.code ?? result.error.message}`);
+  return result;
+}
 
-  const credential = {
-    username: byPurpose("USERNAME") ?? byLabel("username"),
-    password: byPurpose("PASSWORD") ?? byLabel("password"),
-    url: url ?? fallbackUrl,
-  };
-  for (const name of SELECTOR_FIELDS) {
-    const value = byLabel(name);
-    if (value) credential[name] = value;
-  }
-  return credential;
-};
+function tokenEnvName(vault) {
+  return `AGENT_BROWSER_1PASSWORD_TOKEN_${vault.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+}
 
-const resolveCredential = async ({ itemRef, url }) => {
-  if (!itemRef) return fail("Pass the 1Password item with --item.");
+function token(vault) {
+  const fromEnv = process.env[tokenEnvName(vault)];
+  if (fromEnv) return fromEnv.trim();
+  const result = run("security", ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", vault, "-w"]);
+  return result.status === 0 ? result.stdout.trim() : undefined;
+}
 
-  const { vault, item } = parseItemRef(itemRef);
-  const args = ["item", "get", item, "--format", "json", "--reveal"];
-  if (vault) args.push("--vault", vault);
+// Run `op` as the vault's service account only; no desktop app, no signed-in user session.
+function op(vault, args) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith("OP_") && !k.startsWith("AGENT_BROWSER_1PASSWORD_TOKEN")),
+  );
+  env.OP_SERVICE_ACCOUNT_TOKEN = token(vault);
+  env.OP_BIOMETRIC_UNLOCK_ENABLED = "false";
+  const result = run("op", args, { env });
+  if (result.status !== 0) throw new UserError(`1Password lookup in "${vault}" failed.`);
+  return JSON.parse(result.stdout);
+}
 
-  let json;
+function host(url) {
   try {
-    json = await op(args);
-  } catch (error) {
-    if (error.code === "ENOENT") return fail("1Password CLI (op) is not installed.");
-    if (/not (currently )?signed in|session expired|authorization/i.test(error.stderr ?? "")) {
-      return fail("1Password CLI is not signed in. Unlock 1Password or run op signin, then retry.");
-    }
-    if (/isn't an item|not found|more than one item/i.test(error.stderr ?? "")) {
-      return fail("1Password item not found or ambiguous. Use the item ID or op://<vault>/<item>.");
-    }
-    return fail("1Password CLI failed to read the item.");
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`).host.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+function parseRef(itemRef, known) {
+  const ref = (itemRef ?? "").trim().replace(/^op:\/\//, "");
+  const slash = ref.indexOf("/");
+  if (slash > 0 && known.includes(ref.slice(0, slash))) {
+    return { vaults: [ref.slice(0, slash)], item: ref.slice(slash + 1) };
+  }
+  return { vaults: known, item: ref };
+}
+
+function resolve(request) {
+  const known = Object.keys(vaults());
+  const { vaults: candidates, item } = parseRef(request.itemRef, known);
+  const wantedHost = request.url ? host(request.url) : undefined;
+  if (!item && !wantedHost) throw new UserError("Pass --item or a URL to pick a 1Password login.");
+
+  const usable = candidates.filter((v) => token(v));
+  if (usable.length === 0) {
+    throw new UserError(`No service account token for ${candidates.join(", ")}. Run the plugin's setup command.`);
   }
 
-  const credential = toCredential(JSON.parse(json), url);
-  if (!credential.username || !credential.password) {
-    return fail("1Password item has no username or password field.");
+  const matches = [];
+  for (const vault of usable) {
+    for (const entry of op(vault, ["item", "list", "--vault", vault, "--categories", "Login", "--format", "json"])) {
+      const hit = item
+        ? entry.id === item || entry.title.trim() === item
+        : (entry.urls ?? []).some((u) => host(u.href) === wantedHost);
+      if (hit) matches.push({ vault, id: entry.id, title: entry.title.trim() });
+    }
   }
-  return reply({ success: true, credential });
-};
+  const label = item ? `"${item}"` : `host ${wantedHost}`;
+  if (matches.length === 0) throw new UserError(`No login for ${label} in ${usable.join(", ")}.`);
+  if (matches.length > 1) {
+    throw new UserError(`Several logins match ${label}: ${matches.map((m) => `${m.vault}/${m.title}`).join("; ")}.`.slice(0, 240));
+  }
 
-const main = async () => {
-  const input = await readStdin();
-  if (input.protocol !== PROTOCOL) return fail("Unsupported plugin protocol.");
+  const { vault, id, title } = matches[0];
+  const full = op(vault, ["item", "get", id, "--vault", vault, "--format", "json", "--reveal"]);
+  const field = (purpose) => full.fields?.find((f) => f.purpose === purpose && f.value)?.value;
+  const username = field("USERNAME");
+  const password = field("PASSWORD");
+  if (!username || !password) throw new UserError(`"${vault}/${title}" needs a username and a password field.`);
+  const primary = full.urls?.find((u) => u.primary)?.href ?? full.urls?.[0]?.href;
+  return { username, password, ...(primary ? { url: primary } : {}) };
+}
 
-  switch (input.type) {
+function handle(message) {
+  switch (message?.type) {
     case "plugin.manifest":
-      return reply({
+      return {
+        protocol: PROTOCOL,
         success: true,
         manifest: {
           name: "1password",
           capabilities: ["credential.read"],
-          description: "Resolve login credentials from 1Password via the op CLI",
+          description: "Logins from 1Password agent vaults via read-only service accounts.",
         },
-      });
+      };
     case "credential.resolve":
-      return resolveCredential(input.request ?? {});
+      return { protocol: PROTOCOL, success: true, credential: resolve(message.request ?? {}) };
     default:
-      return fail(`Unsupported request type: ${input.type}`);
+      return { protocol: PROTOCOL, success: false, userMessage: `Unsupported request type: ${message?.type}` };
   }
-};
+}
 
-main().catch(() => fail("1Password plugin crashed."));
+function serve() {
+  let response;
+  try {
+    response = handle(JSON.parse(readFileSync(0, "utf8")));
+  } catch (error) {
+    response = {
+      protocol: PROTOCOL,
+      success: false,
+      userMessage: error instanceof UserError ? error.message : "1Password plugin failed.",
+    };
+  }
+  process.stdout.write(JSON.stringify(response));
+}
+
+// Copies a service account token from the human Private vault into the Keychain.
+// The token goes to `security` over stdin, never through argv or stdout.
+function setup(args) {
+  const vault = args[0];
+  const map = vaults();
+  if (!vault || !(vault in map)) {
+    console.error(`Usage: setup <vault> [--token-item "<title>"]; vaults: ${Object.keys(map).join(", ")}`);
+    process.exit(2);
+  }
+  const flag = args.indexOf("--token-item");
+  const tokenItem = flag >= 0 ? args[flag + 1] : `Service account token: ${map[vault]}`;
+  // Not `op read`: secret references reject ":" and other characters common in titles.
+  const read = run("op", ["item", "get", tokenItem, "--vault", "Private", "--fields", "credential", "--reveal"]);
+  const value = read.stdout.trim();
+  if (read.status !== 0 || !value) {
+    console.error(`Could not read "${tokenItem}" from the Private vault.`);
+    process.exit(1);
+  }
+  if (/["\\\n]/.test(value)) {
+    console.error("Token contains characters the Keychain import can't take.");
+    process.exit(1);
+  }
+  const command = `add-generic-password -U -s ${KEYCHAIN_SERVICE} -a "${vault}" -l "${KEYCHAIN_SERVICE} ${vault}" -w "${value}"\n`;
+  const add = run("security", ["-i"], { input: command });
+  if (add.status !== 0 || /error/i.test(add.stdout + add.stderr)) {
+    console.error(`Saving the token for ${vault} to the Keychain failed.`);
+    process.exit(1);
+  }
+  console.error(`Saved token for ${vault} to Keychain (${KEYCHAIN_SERVICE}).`);
+}
+
+if (process.argv[2] === "setup") setup(process.argv.slice(3));
+else serve();

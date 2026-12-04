@@ -116,6 +116,20 @@ unused skill names one per line (`--format names` works with any filter). Termin
 bordered table; `--format json` retains machine-readable reports.
 See [audit instructions](docs/skill-usage-audits.md).
 
+## agent-browser 1Password plugin
+
+`plugins/agent-browser-1password.mjs` is an [agent-browser](https://agent-browser.dev/plugins) credential
+plugin. It fills logins from 1Password agent vaults through read-only service accounts, one token per
+vault, and never falls back to the desktop app, so human vaults stay unreachable. Node 22, no dependencies.
+
+```zsh
+plugins/agent-browser-1password.mjs setup agent-work-test   # token from Private → macOS Keychain
+agent-browser auth login int --credential-provider 1password --item "agent-work-test/<item>" --url https://login.example
+```
+
+Register it in `~/.agent-browser/config.json` under `plugins` with `"capabilities": ["credential.read"]`.
+The vault → service account map and token lookup are documented in the file header.
+
 ## Use
 
 Only explicitly added paths are tracked; skills installed via `npx skills` stay untracked:
