@@ -47,7 +47,20 @@
 
 - If a URL is supplied as context of a task, try to access it with headless methods first
 - if browser interaction is necessary, use agent-browser first.
-- Site logins: `agent-browser auth login <profile> --credential-provider 1password --item "<vault>/<item>"`; the plugin is `plugins/agent-browser-1password.mjs`. It only reads agent vaults through per-vault service account tokens; `skills setup` registers it and lists missing tokens. Never read passwords into context.
+
+## Credentials (1Password)
+
+- Website logins: `agent-browser auth login <profile> --credential-provider 1password --item "<vault>/<item title>"`. Plugin `~/.agents/plugins/agent-browser-1password.mjs`; `skills setup` registers it and lists vaults without a token on this machine.
+- `auth login` only fills top-level forms. Login form inside an iframe: `open` the iframe's `src` first (`agent-browser eval 'document.querySelector("iframe").src'`), then add `--no-navigate --url <form origin>`.
+- Never read, print, or store passwords, tokens, or other field values; no `op item get --reveal`, no `echo` of secrets.
+- CLI secrets: inject with `op run` or `op read 'op://<vault>/<item>/<field>'` straight into the command or env; never into output or files.
+- Agent vaults, each read through its own read-only service account (token in the macOS Keychain):
+  - `agent-work-test`: test users for my employer's int/test environment.
+  - `agent-freelance-test`: dev/sandbox logins for freelance and private coding.
+  - `agent-freelance-prod`: freelance prod tooling (Cloudflare, Hetzner, Coolify, Netlify, Vercel, GitHub/AI API keys, app dashboards). Its service account expires after 7 days (`--expires-in 7d`): create a new one for the same vault, save its token in Private as `Service account token: <name>`, run `~/.agents/plugins/agent-browser-1password.mjs setup agent-freelance-prod --token-item "Service account token: <name>"`.
+- All other vaults (Private, Shared, work and business vaults) are human-only. Need access there: use the desktop app and wait for my approval; never copy items into an agent vault to get around it.
+- Never in agent vaults: DB passwords, encryption keys, backup secrets, SSH keys, banking or accounting credentials.
+- New test login: put it in the matching agent vault as a Login item with USERNAME, PASSWORD, and the login page as primary URL. Moving existing items between vaults needs my OK.
 
 ## Technology Specific Instructions
 
