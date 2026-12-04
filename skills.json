@@ -73,6 +73,9 @@
     ],
     "benjitaylor/skills": [
       "stageshow"
+    ],
+    "vercel-labs/agent-browser": [
+      "agent-browser"
     ]
   },
   "urls": {
