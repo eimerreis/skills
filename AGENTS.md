@@ -44,7 +44,8 @@
 ## URLs
 
 - If a URL is supplied as context of a task, try to access it with headless methods first
-- if browser interaction is necessary, try to use playwright first.
+- if browser interaction is necessary, use agent-browser first.
+- Site logins: `agent-browser auth login <profile> --credential-provider 1password --item "op://<vault>/<item>"`; the plugin is `plugins/agent-browser-1password.mjs` (register it in `~/.agent-browser/config.json` per machine). Never read passwords into context.
 
 ## Technology Specific Instructions
 
