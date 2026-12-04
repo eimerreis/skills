@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -145,4 +145,34 @@ test("rejects unknown request types", () => {
     success: false,
     userMessage: "Unsupported request type: captcha.solve",
   });
+});
+
+function command(args: string[], env: Record<string, string> = {}) {
+  return spawnSync("node", [PLUGIN, ...args], {
+    encoding: "utf8",
+    env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, ...env },
+  });
+}
+
+test("register adds the plugin and keeps other agent-browser config", () => {
+  mkdirSync(join(dir, ".agent-browser"));
+  const path = join(dir, ".agent-browser", "config.json");
+  writeFileSync(path, JSON.stringify({ headed: true, plugins: [{ name: "captcha", command: "/bin/captcha", capabilities: [] }] }));
+  command(["register"]);
+  command(["register"]);
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+    headed: true,
+    plugins: [
+      { name: "captcha", command: "/bin/captcha", capabilities: [] },
+      { name: "1password", command: PLUGIN, capabilities: ["credential.read"] },
+    ],
+  });
+});
+
+test("status lists which agent vaults have a token", () => {
+  const out = command(["status"], { AGENT_BROWSER_1PASSWORD_TOKEN_AGENT_WORK_TEST: "tok-work" }).stdout;
+  expect(out).toContain("  agent-work-test: token present\n");
+  expect(out).toContain("  agent-freelance-prod: no token (to enable: ");
+  expect(out).toContain(" setup agent-freelance-prod)\n");
+  expect(out).not.toContain("tok-work");
 });

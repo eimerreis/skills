@@ -6,6 +6,8 @@
 # - bare repo config: hooks from ~/.agents/.githooks (post-merge runs sync), untracked files
 #   hidden from status, autostash so pulls work with an edited skills.json
 # - drops the retired `usage` git alias (bin/skills runs `skills usage` now)
+# - agent-browser 1Password plugin: registered when agent-browser is installed; tokens stay a
+#   manual per-machine step (plugins/agent-browser-1password.mjs setup <vault>, Touch ID)
 # - `skills` on PATH needs this line in the shell config once:
 #     export PATH="$HOME/.agents/shims:$PATH"
 # Machine profiles stay in git config, e.g. skills config --add skills.excludeSource <substring>.
@@ -29,4 +31,13 @@ case ":$PATH:" in
   *":$AGENTS_DIR/shims:"*) ;;
   *) say "add to your shell config: export PATH=\"\$HOME/.agents/shims:\$PATH\"" ;;
 esac
+plugin="$AGENTS_DIR/plugins/agent-browser-1password.mjs"
+if ! command -v agent-browser >/dev/null 2>&1; then
+  say "agent-browser not installed; 1Password plugin skipped (npm i -g agent-browser && agent-browser install, then skills setup)"
+elif ! command -v node >/dev/null 2>&1; then
+  say "node not found; 1Password plugin skipped"
+else
+  node "$plugin" register | sed 's/^/skills: /'
+  node "$plugin" status
+fi
 exec "$(dirname "$0")/sync"

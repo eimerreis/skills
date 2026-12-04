@@ -17,12 +17,19 @@
 //   agent-browser-1password.mjs setup <vault> [--token-item "<title of token item in Private>"]
 //   Copies the token from 1Password (desktop app) into the macOS Keychain without printing it.
 //
+// Machine wiring (run by `skills setup`):
+//   agent-browser-1password.mjs register   add/refresh the entry in ~/.agent-browser/config.json
+//   agent-browser-1password.mjs status     list agent vaults and whether this machine has a token
+//
 // Tokens per vault: env AGENT_BROWSER_1PASSWORD_TOKEN_<VAULT> (upper case, "-" -> "_"),
 // else Keychain service "agent-browser-1password", account "<vault>".
 // Vault map override: env AGENT_BROWSER_1PASSWORD_VAULTS='{"<vault>":"<service account>"}'.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PROTOCOL = "agent-browser.plugin.v1";
 const KEYCHAIN_SERVICE = "agent-browser-1password";
@@ -185,5 +192,29 @@ function setup(args) {
   console.error(`Saved token for ${vault} to Keychain (${KEYCHAIN_SERVICE}).`);
 }
 
-if (process.argv[2] === "setup") setup(process.argv.slice(3));
-else serve();
+// Adds or refreshes this plugin's entry in ~/.agent-browser/config.json; other keys stay as they are.
+function register() {
+  const path = join(homedir(), ".agent-browser", "config.json");
+  const config = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+  const entry = { name: "1password", command: fileURLToPath(import.meta.url), capabilities: ["credential.read"] };
+  const others = (config.plugins ?? []).filter((p) => p.name !== entry.name);
+  const current = (config.plugins ?? []).find((p) => p.name === entry.name);
+  if (JSON.stringify(current) === JSON.stringify(entry)) {
+    console.log("agent-browser 1password plugin: registered");
+    return;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify({ ...config, plugins: [...others, entry] }, null, 2)}\n`);
+  console.log(`agent-browser 1password plugin: registered in ${path}`);
+}
+
+// Which agent vaults this machine has a token for. Never prints tokens.
+function status() {
+  const self = fileURLToPath(import.meta.url).replace(homedir(), "~");
+  for (const vault of Object.keys(vaults())) {
+    console.log(token(vault) ? `  ${vault}: token present` : `  ${vault}: no token (to enable: ${self} setup ${vault})`);
+  }
+}
+
+const commands = { setup: () => setup(process.argv.slice(3)), register, status };
+(commands[process.argv[2]] ?? serve)();

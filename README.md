@@ -127,8 +127,10 @@ plugins/agent-browser-1password.mjs setup agent-work-test   # token from Private
 agent-browser auth login int --credential-provider 1password --item "agent-work-test/<item>" --url https://login.example
 ```
 
-Register it in `~/.agent-browser/config.json` under `plugins` with `"capabilities": ["credential.read"]`.
-The vault → service account map and token lookup are documented in the file header.
+`skills setup` registers it in `~/.agent-browser/config.json` when agent-browser is installed and lists
+which agent vaults have a token on this machine. Tokens stay a manual, per-machine step (`setup <vault>`),
+so each machine only holds the vaults it needs. The vault → service account map and token lookup are
+documented in the file header.
 
 ## Use
 
