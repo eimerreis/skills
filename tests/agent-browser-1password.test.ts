@@ -47,6 +47,7 @@ const DATA = {
       login("w1", "Test-Customer-User", "https://login.mywoodworld.one", [user("customer@test"), pass("pw-customer")]),
       login("w2", "Shared Name", "https://a.example", [user("work-user"), pass("pw-work")]),
       login("w3", "No Password", "https://c.example", [user("nopw")]),
+      login("w4", "Custom Form", "https://d.example", [user("u"), pass("p"), { label: "submitSelector", value: "#go" }]),
     ],
     "agent-freelance-test": [
       login("f1", "Shared Name", "https://b.example", [user("freelance-user"), pass("pw-freelance")]),
@@ -131,6 +132,15 @@ test("skips vaults without a token", () => {
 test("drops signed-in user sessions before calling op", () => {
   const result = resolveCredential({ itemRef: "agent-work-test/w1" }, DATA, { OP_SESSION_my: "user-session", OP_ACCOUNT: "my" });
   expect(result.credential.username).toBe("customer@test");
+});
+
+test("passes per-item selector fields through", () => {
+  expect(resolveCredential({ itemRef: "agent-work-test/Custom Form" }).credential).toEqual({
+    username: "u",
+    password: "p",
+    url: "https://d.example",
+    submitSelector: "#go",
+  });
 });
 
 test("rejects items without a password", () => {

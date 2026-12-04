@@ -12,6 +12,7 @@
 //   agent-browser auth login <profile> --credential-provider 1password --item "<ref>" [--url <login origin>]
 //   <ref> is "<vault>/<item title or id>", "op://<vault>/<item>", or a bare title/id searched in all agent vaults.
 //   An empty <ref> matches by the request URL's host.
+//   Optional text fields usernameSelector, passwordSelector, submitSelector on the item override form detection.
 //
 // Setup (once per token, and after rotating a service account):
 //   agent-browser-1password.mjs setup <vault> [--token-item "<title of token item in Private>"]
@@ -125,7 +126,13 @@ function resolve(request) {
   const password = field("PASSWORD");
   if (!username || !password) throw new UserError(`"${vault}/${title}" needs a username and a password field.`);
   const primary = full.urls?.find((u) => u.primary)?.href ?? full.urls?.[0]?.href;
-  return { username, password, ...(primary ? { url: primary } : {}) };
+  // Optional per-item text fields override agent-browser's form detection.
+  const selectors = Object.fromEntries(
+    ["usernameSelector", "passwordSelector", "submitSelector"]
+      .map((name) => [name, full.fields?.find((f) => f.label === name && f.value)?.value])
+      .filter(([, value]) => value),
+  );
+  return { username, password, ...(primary ? { url: primary } : {}), ...selectors };
 }
 
 function handle(message) {
