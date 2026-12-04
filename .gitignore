@@ -1,7 +1,9 @@
 node_modules/
 
-# Private, tracked in eimerreis/dotfiles
+# Machine-local overrides, never tracked
 AGENTS.local.md
+
+# Private, tracked in eimerreis/dotfiles
 skills.local.json
 docs/code/next+typescript.md
 

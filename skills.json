@@ -76,6 +76,9 @@
     ],
     "vercel-labs/agent-browser": [
       "agent-browser"
+    ],
+    "twostraws/Swift-Testing-Agent-Skill": [
+      "swift-testing-pro"
     ]
   },
   "urls": {

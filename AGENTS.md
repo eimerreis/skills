@@ -72,11 +72,11 @@ If using one of the below technologies, read the corresponding docs before start
 ## Personal repos (bare git, no checkout)
 
 - Skills: `eimerreis/skills`, work tree `~/.agents`. Own skills in `skills/<name>/`; third-party skills listed in `skills.json`. This AGENTS.md is tracked here; the repo is public.
-- Dotfiles: `eimerreis/dotfiles` (private), work tree `~/`. Tracks `~/.agents/AGENTS.local.md` and private docs under `~/.agents/docs/`.
+- Dotfiles: `eimerreis/dotfiles` (private), work tree `~/`. Tracks private docs under `~/.agents/docs/`; `AGENTS.local.md` is never tracked.
 - Bare git dir: `~/GitHub/eimerreis/<repo>` or `~/GitHub/<repo>`; use the one that is bare (`HEAD` at top level, no `.git/`). A regular clone can also exist at the other path.
 - `skills` is a command on PATH (`~/.agents/shims/skills`, `skills help`): this repo's tools, other subcommands go to git on the skills repo. `dotfiles` is an alias in interactive zsh only; agents run `git --git-dir=<bare dir> --work-tree=~ …`.
 - "Add to my skills/dotfiles" means commit to that repo; push only when asked.
 
 ## Private additions
 
-- If `~/.agents/AGENTS.local.md` exists, read it too; it holds machine- and account-specific rules that stay out of this public repo.
+- If `~/.agents/AGENTS.local.md` exists, read it too; it holds this machine's local overrides and is not tracked in any repo.
