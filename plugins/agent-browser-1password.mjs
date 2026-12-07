@@ -23,7 +23,9 @@
 //   agent-browser-1password.mjs status     list agent vaults and whether this machine has a token
 //
 // Tokens per vault: env AGENT_BROWSER_1PASSWORD_TOKEN_<VAULT> (upper case, "-" -> "_"),
-// else Keychain service "agent-browser-1password", account "<vault>".
+// else Keychain service "agent-browser-1password", account "<vault>" on macOS,
+// else the file /run/secrets/agent-browser-1password/<vault> (sops-nix on NixOS; dir override:
+// env AGENT_BROWSER_1PASSWORD_TOKEN_DIR).
 // Vault map override: env AGENT_BROWSER_1PASSWORD_VAULTS='{"<vault>":"<service account>"}'.
 
 import { spawnSync } from "node:child_process";
@@ -57,9 +59,17 @@ function tokenEnvName(vault) {
   return `AGENT_BROWSER_1PASSWORD_TOKEN_${vault.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
 }
 
+function tokenFile(vault) {
+  return join(process.env.AGENT_BROWSER_1PASSWORD_TOKEN_DIR ?? `/run/secrets/${KEYCHAIN_SERVICE}`, vault);
+}
+
 function token(vault) {
   const fromEnv = process.env[tokenEnvName(vault)];
   if (fromEnv) return fromEnv.trim();
+  if (process.platform !== "darwin") {
+    const file = tokenFile(vault);
+    return existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined;
+  }
   const result = run("security", ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", vault, "-w"]);
   return result.status === 0 ? result.stdout.trim() : undefined;
 }
