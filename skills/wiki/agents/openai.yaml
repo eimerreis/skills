@@ -1,0 +1,3 @@
+interface:
+  display_name: "Wiki"
+  short_description: "Private-life wiki: query, capture, ingest"

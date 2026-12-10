@@ -62,6 +62,11 @@
 - Never in agent vaults: DB passwords, encryption keys, backup secrets, SSH keys, banking or accounting credentials.
 - New test login: put it in the matching agent vault as a Login item with USERNAME, PASSWORD, and the login page as primary URL. Moving existing items between vaults needs my OK.
 
+## Private wiki
+
+- Questions about my private life and lasting private facts I mention: use the `wiki` skill (`~/wiki`).
+- Work and code never go there.
+
 ## Technology Specific Instructions
 
 If using one of the below technologies, read the corresponding docs before starting work.
